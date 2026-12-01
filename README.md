@@ -13,6 +13,7 @@ API REST para consultar información del sistema BambooERP desde canales externo
 - **API 7:** Sales (detalle, totales y estatus por almacén — endpoints en inglés)
 - **API 8:** Payments (alta y consulta de pagos, con filtro por estatus — endpoints en inglés)
 - **API 9:** Credit Sales (ventas a crédito con sus abonos y métricas de cobranza — endpoints en inglés)
+- **API 15:** Inventory (existencia por almacén, categorías, almacenes y lo apartado por pedidos — endpoints en inglés)
 
 ## Requisitos
 
@@ -1256,6 +1257,51 @@ GET /api/credit-sales?saleFolio=2605-05331
 > `CreditLines` y `credits`. En un ambiente donde `kingdee_sales_invoices` esté vacía o
 > purgada devuelve cero ventas: no es un error del endpoint, es que ahí no hay ventas a
 > crédito que reportar.
+
+## API 15: Inventory
+
+Existencias tal como las tiene Bamboo (su copia sincronizada de Kingdee). Solo lectura; requiere autenticación (API key o JWT) como el resto. Las usa el inventario parcial de Flowmo: el conteo a ciegas compara lo que cuenta el personal contra `erpStock`.
+
+| Endpoint | Para qué |
+|---|---|
+| `GET /api/inventory/warehouses` | Todos los almacenes: `code`, `name`, `category` (p. ej. `CEDIS`) y `salesEnabled`. |
+| `GET /api/inventory/categories?warehouseCode=80105` | Las categorías de los productos de la sucursal del almacén, con `products` y `productsWithStock`. |
+| `GET /api/inventory/stock?warehouseCode=80105&categoryCodes=06002002,06002003` | Existencia por producto en el almacén. |
+| `GET /api/inventory/reserved?warehouseCodes=80105` | Lo apartado por pedidos pagados que siguen en surtido (por SKU y almacén). |
+
+### Existencia por almacén (`/api/inventory/stock`)
+
+Filtros: `warehouseCode` (obligatorio), `categoryCodes` y `skus` (separados por coma, hasta 500) y `onlyWithStock` (`true` = solo productos con existencia distinta de 0). Sin `warehouseCode`, o con un almacén que no existe, responde `400` con `{ "message": "..." }`.
+
+```json
+{
+  "generatedAt": "2026-12-01T12:10:00",
+  "warehouseCode": "80105",
+  "warehouseName": "Almacen San Martin",
+  "items": [
+    {
+      "sku": "001439",
+      "name": "Audifonos de monitoreo",
+      "unit": "PZA",
+      "categoryCode": "06002002",
+      "categoryName": "Audifonos",
+      "erpStock": 24,
+      "deliverableQty": 20,
+      "reservedQty": 4
+    }
+  ]
+}
+```
+
+- `erpStock`: lo que Kingdee tiene en el almacén (`starnet_inventories.actual_inventory_qty`). **Un conteo físico se compara contra esta cifra**: lo apartado sigue en el anaquel hasta que sale.
+- `deliverableQty`: lo que Bamboo puede entregar desde ese almacén (`deliverable_qty`).
+- `reservedQty`: lo apartado por pedidos pagados en surtido, con la misma regla que `/reserved`.
+- Los productos son por sucursal (`starnet_products.branch_id`): se listan los de la sucursal del almacén, uno por código (si el código está repetido, el de menor id). Un producto sin renglón en `starnet_inventories` sale con existencia 0.
+- El nombre de la categoría sale de `starnet_products_categories` por su código; si el código no tiene nombre, `categoryName` va vacío.
+- `unit`: unidad del producto (`starnet_products.unit`); puede venir vacía.
+- **Costo unitario: no está en Bamboo.** `starnet_products` solo tiene precios de venta (`retail_price`, `wholesale_price`, `vip_price`, `price4`…`price8`); para valorizar faltantes y sobrantes a costo hay que traerlo de Kingdee.
+- **Frescura:** es la copia de Kingdee que guarda Bamboo. Revisado el 2026-12-01: `starnet_inventories.updated_at` solo cambió en 8 de 67,477 renglones en 48 h, así que esa columna no sirve para saber cada cuánto se sincroniza. Confirmar con quien mantiene la sincronización antes de usarlo como «tiempo real».
+- Probado contra BambooERP (2026-12-01, almacén 80111 San Martín): 73 almacenes, 282 categorías, 657 productos con existencia; existencia y apartado iguales a `/reserved` en 40 de 40 SKUs; respuestas de 50 a 600 ms.
 
 ## Testing
 
