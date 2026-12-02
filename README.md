@@ -13,6 +13,12 @@ API REST para consultar información del sistema BambooERP desde canales externo
 - **API 7:** Sales (detalle, totales y estatus por almacén — endpoints en inglés)
 - **API 8:** Payments (alta y consulta de pagos, con filtro por estatus — endpoints en inglés)
 - **API 9:** Credit Sales (ventas a crédito con sus abonos y métricas de cobranza — endpoints en inglés)
+- **API 10:** Estado de Cuenta por cliente (movimientos con cargo, abono y saldo acumulado)
+- **API 11:** Customers (información básica del cliente y sus direcciones — endpoints en inglés)
+- **API 12:** Shipping (paqueterías, peso/volumen de productos y cálculo del envío con las reglas del ERP — endpoints en inglés)
+- **API 13:** Sellers (vendedores y sus clientes asignados — endpoints en inglés)
+- **API 14:** Compra Anticipada (pre-órdenes que vende una sucursal y se surten y recogen en un CEDIS)
+- **API 15:** Inventory (existencia por almacén, categorías, almacenes y lo apartado por pedidos — endpoints en inglés)
 
 ## Requisitos
 
@@ -164,28 +170,38 @@ La respuesta incluye los precios del producto separados por sucursal.
 
 ```json
 {
-  "productoId": "555302",
-  "codigo": "000001",
-  "nombre": "FREIDORA DE AIRE FDA07",
-  "sku": "FDA07",
+  "productoId": "1871813",
+  "codigo": "003553",
+  "nombre": "BOCINA X1",
+  "sku": "X1",
+  "descripcion": "*	Bocina mini portátil
+*	Conectividad: Bluetooth con función TWS
+*	Potencia de salida: 3W
+*	Batería: Litio 300 mAh, 3.7V
+*	Colores disponibles: Negro, rosa, morado",
   "preciosPorSucursal": [
     {
       "sucursal": "México",
-      "precioMayoreo": 560.0,
-      "precioCaja": 560.0,
+      "precioMayoreo": 21.5,
+      "precioCaja": 18.0,
       "moneda": "MXN",
       "incluyeIva": true
     },
     {
       "sucursal": "Sucursal Monterrey",
-      "precioMayoreo": 560.0,
-      "precioCaja": 560.0,
+      "precioMayoreo": 22.0,
+      "precioCaja": 18.5,
       "moneda": "MXN",
       "incluyeIva": true
     }
   ]
 }
 ```
+
+| Campo | Descripción |
+|---|---|
+| `descripcion` | Descripción del producto (`starnet_products.descrip_corta`): la lista de características de la ficha, en un solo texto. Conserva los saltos de línea (`
+`) y las viñetas `*` tal como se capturaron en el ERP; se recortan los espacios y saltos de línea al inicio y al final. `null` si el producto no tiene descripción. |
 
 ## API 5: Consulta de Garantía
 
@@ -290,6 +306,94 @@ para identificar la solicitud.
   "items": [
     { "id": 31, "productCode": "000001", "quantity": 2, "unitPrice": 560.0, "amount": 1120.0 },
     { "id": 32, "productCode": "FDA07", "quantity": 5, "unitPrice": 120.0, "amount": 600.0 }
+  ]
+}
+```
+
+### Pre-orden v2 (Catalogos 2.0): entrega, dirección, pagos y nota
+
+> Requiere ejecutar `sql/2026-10-19_preordenes_catalogos_v2.sql` (idempotente). Agrega
+> columnas a `request_quotation` y crea `request_quotation_address` y
+> `request_quotation_payments`.
+
+Todos los campos nuevos son **opcionales**: el body anterior sigue funcionando igual.
+En el ejemplo, los items suman $880 y los pagos también.
+
+```json
+{
+  "customerCode": "AAA2A101505",
+  "notes": "Pedido Catalogo #43 / KARINA SANDRA MARTINEZ CEDILLO",
+  "branchCode": "801010306",
+  "deliveryMethod": "PAQUETERIA",
+  "deliveryServiceId": 4,
+  "shippingAddress": {
+    "recipient": "Karina Martínez",
+    "phone": "5512345678",
+    "postalCode": "06000",
+    "street": "Izazaga 89",
+    "neighborhood": "Centro",
+    "city": "Cuauhtémoc",
+    "state": "CDMX",
+    "references": "Portón negro"
+  },
+  "payments": [
+    { "method": "EFECTIVO", "amount": 680.0, "paymentDate": "2026-10-20" },
+    { "method": "TRANSFERENCIA", "amount": 200.0, "paymentDate": "2026-10-20" }
+  ],
+  "paymentSchedule": "Turno matutino",
+  "branchNote": "Llamar antes de entregar",
+  "items": [
+    { "productCode": "BS-19", "quantity": 1, "unitPrice": 198.0 },
+    { "productCode": "SM-2110", "quantity": 1, "unitPrice": 250.0 },
+    { "productCode": "BS-05", "quantity": 1, "unitPrice": 432.0 }
+  ]
+}
+```
+
+| Campo | Valores / reglas | En ERP-MX |
+|---|---|---|
+| `branchCode` | `departments.code` (ej. `801010306` Sucursal Izazaga). Debe existir. **Obligatorio** con `RECOLECCION`. | `quotation.DepartamentoId` (`departments.id`) |
+| `deliveryMethod` | `RECOLECCION`, `PAQUETERIA`, `FLETERA` | Forma de Entrega 1 Recolección / 2 Paqueterías / 3 Fleteras |
+| `deliveryServiceId` | **Obligatorio** con `PAQUETERIA` (y solo con ella): `delivery_services_config.Id` activo y con cobertura en el C.P. de la dirección. `4` = Entrega a Domicilio (servicio propio). | `Address.deliveryId` / `Paqueteria` |
+| `fleteraCode` | **Obligatorio** con `FLETERA` (y solo con ella): código de la fletera del catálogo. | `ctedomicilios.FleteraCode` |
+| `shippingAddress` | **Obligatoria** con `PAQUETERIA` o `FLETERA`; no se acepta con `RECOLECCION` ni sin `deliveryMethod`. `recipient` siempre es obligatorio y `postalCode` también con `PAQUETERIA`. `businessName` y `taxId` (razón social y RFC) son para fletera. | Campos de `ctedomicilios` |
+| `payments[]` | `method`: `EFECTIVO`, `TARJETA_CREDITO`, `TARJETA_DEBITO`, `TRANSFERENCIA`, `DEPOSITO`. `amount` > 0. Si se envían, la suma debe cuadrar (±0.01) con el `total`. | `sat_FormaPago.ID` 1, 4, 18, 3, 23 |
+| `paymentSchedule` | Horario / turno, texto libre (máx. 100). | — |
+| `branchNote` | Nota para la sucursal (máx. 1000). | — |
+
+Si alguna regla no se cumple, la respuesta es `400` con `{ "message": "..." }`.
+
+La respuesta (y `GET /api/preordenes/{id}`) agrega: `branchCode`, `branchName`,
+`deliveryMethod`, `deliveryServiceId`, `deliveryServiceName`, `fleteraCode`,
+`shippingAddress`, `payments[]` (`method`, `paymentFormId`, `amount`, `paymentDate`),
+`paymentSchedule` y `branchNote`.
+
+En `GET /api/preorders/detail` los mismos campos salen en inglés: `deliveryMethod` como
+`PICKUP` / `PARCEL` / `FREIGHT`, y `payments[].method` como `CASH` /
+`CREDIT_CARD` / `DEBIT_CARD` / `TRANSFER` / `CASH_DEPOSIT`.
+
+### Opciones de entrega
+
+```
+GET /api/preordenes/opciones-entrega?postalCode=06000
+```
+
+Lo que el catálogo puede ofrecer, con los mismos filtros que usa ERP-MX en la cotización:
+
+- `paqueterias[]`: servicios activos de `delivery_services_config` con cobertura
+  habilitada en ese C.P. (`delivery_coverage`); `id` es el `deliveryServiceId`. Vacía si
+  no se manda `postalCode`.
+- `fleteras[]`: fleteras de la categoría de envíos; `code` es el `fleteraCode`.
+
+```json
+{
+  "postalCode": "06000",
+  "paqueterias": [
+    { "id": 4, "name": "Entrega a Domicilio" },
+    { "id": 3, "name": "PAQUETEEXPRESS" }
+  ],
+  "fleteras": [
+    { "code": "FLT-0001", "name": "FLETERA EJEMPLO" }
   ]
 }
 ```
@@ -1256,6 +1360,430 @@ GET /api/credit-sales?saleFolio=2605-05331
 > `CreditLines` y `credits`. En un ambiente donde `kingdee_sales_invoices` esté vacía o
 > purgada devuelve cero ventas: no es un error del endpoint, es que ahí no hay ventas a
 > crédito que reportar.
+
+## API 10: Estado de Cuenta por Cliente
+
+```
+GET /api/estado-cuenta/{customerCode}
+```
+
+El estado de cuenta del cliente: los mismos datos de la pantalla del ERP — el resumen con
+los saldos de la cuenta y los movimientos con su cargo, su abono y el saldo acumulado.
+La API usa exactamente las mismas fuentes que la pantalla del ERP (`dbo.vw_customer_ledger`
+para los movimientos y el saldo corrido, `dbo.spGetKpisCustomer` para las tarjetas del
+resumen), por lo que los importes nunca discrepan de lo que ve el usuario en el ERP.
+
+### Qué entra al estado de cuenta
+
+`vw_customer_ledger` arma el libro con todos estos tipos de movimiento:
+
+| Tipo | Cargo / Abono |
+|---|---|
+| `Venta` (contado) y `Credito` | Cargo por `bill_total_amount` de `kingdee_sales_invoices`. |
+| `Venta POS` | Cargo por el total de `KingDeeSalesPOS`. |
+| `Pago` (cuenta, anticipo o crédito) | Abono por el importe del pago (`Payments`). |
+| `Pago (sobrante)` | Abono informativo por el sobrante disponible; no mueve el saldo. |
+| `Devolucion` | Cargo por el importe reembolsado (`PaymentRefunds`). |
+| `Saldo a Favor. (Garantias)` / `Cupon. (Garantias)` | Abono por el saldo a favor o cupón emitido. |
+| `Aplicacion Nota Garantia` / `Aplicacion Nota Garantia SF` | Cargo al aplicar un cupón o saldo a favor. |
+
+- **Saldo:** la vista lo acumula en orden cronológico sobre **toda** la historia del
+  cliente. Los filtros `desde`/`hasta` y `buscar` solo acotan lo que se muestra: el saldo
+  de cada renglón es el saldo real de la cuenta en ese momento, no el acumulado del rango.
+
+- **Renglones excluidos:** igual que la pantalla y la exportación a Excel del ERP, se
+  omiten los renglones `Pago (sobrante)`, los renglones en cero (`cargo = 0` y
+  `abono = 0`) y los pagos derivados de otro pago (`Payments.OriginPaymentId <> 0`).
+
+### Resumen
+
+Las tarjetas salen del stored procedure `dbo.spGetKpisCustomer`, el mismo que alimenta
+las tarjetas de la pantalla del ERP:
+
+| Tarjeta | De dónde sale |
+|---|---|
+| `totalCompras` | Total facturado al cliente (`kpi_total`). |
+| `saldoAFavor` | Saldo disponible a favor: garantías sin aplicar, sobrantes de pedidos ya facturados, anticipos sin aplicar y cupones vigentes (`kpi_favor`). |
+| `creditoUsado` | Crédito usado según `vw_credits` (`kpi_credito_usado`). Cero si el cliente no tiene línea. |
+| `creditoDisponible` | Línea de crédito menos crédito usado (`kpi_credito_dispo`). |
+| `lineaCredito` | Línea de crédito autorizada (`kpi_credito_linea`). |
+| `saldoActual` | Saldo corrido de la cuenta (`kpi_saldo_act`): positivo si el cliente debe, negativo si tiene pagos por encima de lo facturado. |
+
+El resumen cubre toda la historia del cliente, no el rango filtrado.
+
+### Filtros
+
+| Parámetro | Descripción |
+|---|---|
+| `desde` / `hasta` | Rango sobre la fecha del movimiento. `hasta` incluye el día completo cuando se manda sin hora. |
+| `buscar` | Coincidencia parcial sobre el documento, el concepto, el tipo o el estatus. |
+| `pagina` / `tamanoPagina` | Paginación. Default `1` / `50`, máximo `200`. |
+
+**Respuesta (200):**
+
+```json
+{
+  "codigoCliente": "CUST0017",
+  "cliente": "ITBS S.A. DE C.V.",
+  "resumen": {
+    "totalCompras": 54400.00,
+    "saldoAFavor": 0.00,
+    "creditoUsado": 2811865.00,
+    "creditoDisponible": 188135.00,
+    "lineaCredito": 3000000.00,
+    "saldoActual": 0.00
+  },
+  "pagina": 1,
+  "tamanoPagina": 50,
+  "totalRegistros": 2,
+  "totalPaginas": 1,
+  "movimientos": [
+    {
+      "fecha": "2026-05-30T12:44:49.483",
+      "tipo": "Credito",
+      "concepto": "Credito",
+      "documento": "XSCKD166673",
+      "cargo": 54400.00,
+      "abono": 0.00,
+      "saldo": 54400.00,
+      "estatus": "FINALIZADO"
+    },
+    {
+      "fecha": "2026-06-04T10:12:00",
+      "tipo": "Pago",
+      "concepto": "Pago Cuenta.",
+      "documento": "PAY-0626-000900",
+      "cargo": 0.00,
+      "abono": 54400.00,
+      "saldo": 0.00,
+      "estatus": "Aplicado"
+    }
+  ]
+}
+```
+
+`404` cuando el código de cliente no existe.
+
+### Detalle del pago y de los recibos de Kingdee
+
+Cada movimiento de la página trae además dos bloques (solo se llenan para los movimientos
+de la página pedida, no para toda la historia):
+
+- **`pago`** — solo en movimientos `Pago` (`null` en los demás): los datos de la pantalla
+  *Información del Pago* del ERP (banco, número de cuenta, CLABE, forma de pago con su código
+  SAT y el de Kingdee, referencia, cotización, quién lo subió y lo validó), más
+  `sobrantes[]` (los pagos de sobrante nacidos de este, en toda la cadena
+  `Payments.OriginPaymentId`) y `aplicaciones[]` (las ventas donde se aplicó el dinero, del
+  pago y de sus sobrantes).
+- **`recibosKingdee`** — los recibos de cobro (收款单, `CreateARReceiveBill`) tal como el ERP
+  los mandó, leídos de la cola de envío: encabezado, estatus del envío, folio `SKD...` que
+  regresó Kingdee y sus renglones (`carts[]`).
+  - En una **venta** (`Venta`, `Credito`, `Venta POS`): los recibos amarrados al folio de la
+    venta (`verify_no`) con todos sus renglones.
+  - En un **pago**: los recibos donde viajó ese pago, con **solo los renglones de ese pago y
+    de sus sobrantes** (en Kingdee el sobrante viaja con su propio folio en `memo`). Un recibo
+    suele llevar varios pagos, así que `total` es la suma de los renglones que regresan, no el
+    total del recibo.
+  - Los recibos más viejos, mandados antes de que la cola guardara el documento, vienen con
+    `tieneDetalle: false`: solo se conoce el folio `SKD`, la venta, el estatus y las fechas.
+
+```
+GET /api/estado-cuenta/CUST0017
+GET /api/estado-cuenta/CUST0017?desde=2026-05-01&hasta=2026-05-31
+GET /api/estado-cuenta/CUST0017?buscar=XSCKD16&pagina=1&tamanoPagina=10
+```
+
+## API 11: Customers
+
+```
+GET /api/customers
+GET /api/customers/{customerCode}
+```
+
+Información básica del cliente (contacto, empresa, categoría, sucursal y datos fiscales)
+junto con las direcciones registradas en `customer_addresses`.
+
+### Las dos llaves de `customers`
+
+La tabla `customers` carga dos llaves distintas y se confunden con facilidad:
+
+| Campo | Columna | Para qué sirve |
+|---|---|---|
+| `id` | `customers.id` | Llave primaria del renglón. Es la que apunta `customer_addresses.customer_id`. |
+| `customerId` | `customers.customer_id` | El id con el que se une el resto del ERP (ventas, pagos, estado de cuenta). |
+
+Las direcciones **no** cuelgan de `customer_id` a pesar del nombre de la columna: cuelgan
+de `customers.id`. La API resuelve la unión correcta y expone ambas llaves.
+
+### Catálogos resueltos
+
+- **Estatus:** `customers.statusId` → `catEstatus.vchNombre`. Los valores en uso son
+  `1` (ACTIVO), `2` (ELIMINADO) y `8` (CANCELADO).
+- **Categoría:** `customers.customer_categoryId` guarda el **código** (`C3`, `C5`, `C9`, …),
+  no el id del catálogo, así que se une por `Customer_categories.code`. Ej.: `C5` → `MIEMBRO`.
+- **Sucursal:** `branchName` viene desnormalizada en el propio renglón del cliente.
+
+### Direcciones
+
+Cada renglón de `customer_addresses` trae `addressType`, `street`, `neighborhood`,
+`postalCode`, `city`, `state` y `country`.
+
+`addressType` se devuelve **tal cual está almacenado**: `Punto de Venta`,
+`Envío a domicilio`, `Facturación` o `POS`. Un puñado de renglones traen los acentos
+doblemente codificados por importaciones viejas del ERP, así que conviene comparar contra
+este campo de forma laxa.
+
+### Filtros del listado
+
+| Filtro | Qué hace |
+|---|---|
+| `search` | Coincidencia parcial sobre código, nombre, razón social, email, teléfono (`phone` o `phoneAlt`) o RFC. |
+| `customerCode` | Código exacto del cliente. Es único en el catálogo. |
+| `statusId` | Estatus del cliente (`1`, `2` u `8`). |
+| `onlyActive` | Atajo de `statusId=1`. Se ignora si se manda `statusId`. |
+| `categoryCode` | Código de categoría (`C5`, `C9`, …). |
+| `branchId` | Sucursal del cliente. |
+| `city` / `state` | Coincidencia parcial sobre la ciudad y el estado del cliente. |
+| `startDate` / `endDate` | Rango sobre la fecha de alta (`createdAt`). `endDate` toma el día completo. |
+| `includeAddresses` | Trae las direcciones de cada cliente de la página. Activo por default; ponlo en `false` para ahorrarte la consulta extra. |
+| `page` / `pageSize` | Paginación. `pageSize` máximo 200. |
+
+### Respuesta
+
+```json
+{
+  "page": 1,
+  "pageSize": 50,
+  "totalRecords": 18,
+  "totalPages": 1,
+  "customers": [
+    {
+      "id": 1024,
+      "customerId": 500123,
+      "customerCode": "CUST0042",
+      "name": "Laura Martinez Rios",
+      "statusId": 1,
+      "status": "ACTIVO",
+      "phone": "8112345678",
+      "phoneAlt": null,
+      "email": "cliente@ejemplo.com",
+      "address": "Av. Constitucion 100",
+      "country": "Mexico",
+      "state": "Nuevo León",
+      "city": "Monterrey",
+      "birthDate": "1990-01-01",
+      "gender": "F",
+      "companyName": null,
+      "companyType": null,
+      "companySize": null,
+      "categoryCode": "C5",
+      "category": "MIEMBRO",
+      "branchId": 100,
+      "branch": "Sucursal Monterrey",
+      "assignedUserId": null,
+      "createdAt": "2026-06-16T13:40:19.583",
+      "updatedAt": "2026-06-16T13:40:19.583",
+      "tax": {
+        "invoiceRequired": true,
+        "taxId": "XAXX010101000",
+        "name": "LAURA MARTINEZ RIOS",
+        "email": "facturas@ejemplo.com",
+        "address": "Av. Constitucion 100",
+        "zipCode": "64000",
+        "regimeCode": "612",
+        "useCode": "G03",
+        "personType": "Física"
+      },
+      "addresses": [
+        {
+          "id": 2048,
+          "addressType": "Punto de Venta",
+          "street": "Av. Constitucion 100",
+          "neighborhood": "Centro",
+          "postalCode": "64000",
+          "city": "Monterrey",
+          "state": "Nuevo León",
+          "country": "Mexico",
+          "createdAt": "2026-06-16T13:40:19.583",
+          "updatedAt": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+`GET /api/customers/{customerCode}` devuelve un solo objeto `customer` con la misma forma
+(sin el envoltorio de paginación) y siempre con sus direcciones. Responde `404` cuando el
+código de cliente no existe.
+
+```
+GET /api/customers?search=Martinez&onlyActive=true
+GET /api/customers?categoryCode=C9&page=1&pageSize=20
+GET /api/customers?city=Monterrey&includeAddresses=false
+GET /api/customers/CUST0042
+```
+
+## API 12: Shipping
+
+Paqueterías, peso y volumen de productos y **cálculo del envío con las mismas reglas que cobra el ERP** (`spUpdateSales` / `spPriceDelivery`). Solo lectura: no guarda nada. Endpoints y campos en inglés.
+
+```
+GET  /api/shipping/carriers?postalCode=81200
+GET  /api/shipping/products?codes=04645,003553&departmentCode=801010307
+POST /api/shipping/quote
+```
+
+**Reglas** (`ShippingRules`):
+
+| Forma | Costo |
+|---|---|
+| Paquetería | Por almacén: peso y volumen de sus productos entre la capacidad de la caja de la paquetería. Cajas = la mayor de las dos proporciones, +1 si sobra 30% o más, mínimo 1. Costo = cajas × precio por caja. |
+| Entrega local (`LB00365`) | Gratis desde 15,000 en productos; si no, 500 repartidos entre los almacenes. Sin seguro. |
+| Fletera | 500 si los productos suman menos de 15,000; si no, gratis. |
+| Recolección | 0 |
+| Seguro | 1% de los productos, solo paquetería (no entrega local). SENDEX, PAQUETEEXPRESS y ENVIA siempre lo llevan. |
+
+El peso y volumen de `starnet_products` son **por caja** y `alias_name` trae las piezas por caja; por pieza = valor de la caja / piezas por caja. FedEx: cuando su cotizador está encendido, el ERP cobra la tarifa en vivo de FedEx; esta API usa las cajas.
+
+**Ejemplo** (validado contra la cotización real 129385):
+
+```json
+POST /api/shipping/quote
+{
+  "carrierId": 3,
+  "postalCode": "77500",
+  "departmentCode": "801010307",
+  "productsTotal": 6240,
+  "items": [{ "code": "04645", "quantity": 24, "warehouseId": 1540415 }]
+}
+```
+
+```json
+{
+  "mode": "CARRIER",
+  "carrier": { "id": 3, "name": "PAQUETEEXPRESS", "productCode": "LB00380", "boxMaxWeightKg": 42.0, "boxMaxVolumeM3": 0.22, "pricePerBox": 430.0, "active": true, "mandatoryInsurance": true, "covered": true },
+  "postalCode": "77500",
+  "covered": true,
+  "productsTotal": 6240,
+  "shippingCost": 2580.0,
+  "insurance": 62.4,
+  "total": 2642.4,
+  "warehouses": [{ "warehouseId": 1540415, "weightKg": 112.32, "volumeM3": 1.335204, "boxes": 6, "pricePerBox": 430.0, "cost": 2580.0 }],
+  "productsWithoutWeight": [],
+  "productsNotFound": [],
+  "notes": ["Boxes per warehouse: ...", "PAQUETEEXPRESS always carries insurance."]
+}
+```
+
+Se manda **uno** de `carrierId`, `freightCarrierCode` o `pickup: true`. `productsTotal` es obligatorio para fletera y entrega local, y para calcular el seguro. Errores de la petición: **400** con `message`.
+
+## API 13: Sellers
+
+Vendedores y los clientes que tienen asignados (`customers.assigned_user_id` → `catUsers`). La asignación se mantiene en el ERP; esta API solo la lee. Endpoints y campos en inglés.
+
+```
+GET /api/sellers?onlyActive=true&page=1&pageSize=100
+GET /api/sellers/customers?sellerId=413&onlyActiveCustomers=true&page=1&pageSize=200
+GET /api/sellers/customers?page=1&pageSize=1000          # toda la asignación, para sincronizar
+```
+
+`/api/sellers` regresa `sellerId`, `name`, `sellerCode` (`catUsers.code_seller`), `email`, `active`, `customersCount` y `activeCustomersCount`. `/api/sellers/customers` regresa por renglón el vendedor y el cliente (`customerCode`, `customerName`, `companyName`, `customerStatus`, `branch`, `phone`, `email`, `city`, `state`).
+
+## API 14: Compra Anticipada (surtido en CEDIS)
+
+Son las pre-órdenes del módulo **Compra Anticipada** del ERP-MX (`PreorderPurchases`). **No son las de la API 6**, que viven en `request_quotation`. El ERP las crea, asigna, surte, valida y envía a K3 (`CMK_LS_OrderBill`).
+
+Esta API da de alta las que **vende una sucursal pero se surten en un CEDIS**, porque el cliente las recoge ahí. Quedan con `FulfillmentType = 'CEDIS'` y `WarehouseId` igual al almacén del CEDIS. A partir de ahí el flujo del ERP es el mismo:
+
+- Aparecen en los tableros de Asignación, Surtido y Validación **del CEDIS**, con el badge *Surte: Cedis X*.
+- El surtido muestra stock y ubicaciones del almacén del CEDIS.
+- En K3, `FSalOrgId`, `FBranchId` y `FPOS` son de la sucursal que vende. `FStockOrgId` (org `801`) y `FStockId` son del CEDIS.
+
+```
+GET  /api/compra-anticipada/cedis                       # valores válidos de cedisCode
+POST /api/compra-anticipada/preordenes
+GET  /api/compra-anticipada/preordenes?fulfillmentType=CEDIS&warehouseCode=80105&status=Creada&page=1&pageSize=50
+GET  /api/compra-anticipada/preordenes/{orderId}
+```
+
+```json
+POST /api/compra-anticipada/preordenes
+{
+  "branchCode": "801010308",
+  "cedisCode": "80105",
+  "sellerId": 426,
+  "terminalCode": "100803",
+  "customerCode": "C000123",
+  "notes": "Recoge el jueves",
+  "status": "Creada",
+  "items": [ { "materialNumber": "000095", "qty": 3 } ]
+}
+```
+
+| Campo | Qué es |
+|---|---|
+| `branchCode` | Sucursal que vende (`departments.code`). Da el folio (`{prefijo}-{año}-{######}`) y el catálogo de precios. |
+| `cedisCode` | Almacén CEDIS que surte (`starnet_warehouses.code` con `category = 'CEDIS'`). |
+| `sellerId` | Vendedor al que se atribuye la venta (`catUsers.idUsuario`, activo). `createdBy` es opcional; si no se manda, la captura queda a nombre del vendedor. |
+| `terminalCode` | Terminal POS activa de la sucursal (`PosTerminals.PosCode`). K3 la usa como `FPOS`. |
+| `customerCode` | Opcional. Define la lista de precios. |
+| `status` | `Creada` (default) la manda al tablero de asignación del CEDIS. `Borrador` la guarda sin mandarla. |
+| `items[].qty` | El **precio no se recibe**. Se calcula con la regla del ERP (`fn_PreorderPrecioCliente`: lista del cliente, promoción vigente y precio de caja). |
+| `items[].warehouseCode` | Opcional. Almacén del que sale ese SKU. Si no viene, se usa `cedisCode`. Cada renglón va a K3 con su `FStockId` y la org dueña de ese almacén, y cada almacén con renglones ve la orden en su tablero. |
+| `coupons`, `couponDiscount`, `orderDate` | Mismos campos y reglas que REGIONES (helper común `CuponesPreorden`). Un folio no puede estar vivo ni en Compra Anticipada ni en REGIONES. El cliente paga `totalAmount - couponDiscount` (`amountToPay`). |
+| `shippingAddress` | Opcional. Dirección de entrega del cliente, con los mismos campos que REGIONES. |
+
+**Cupones en K3: pendiente.** La orden nace en Bamboo, así que el POS no puede aplicar el cupón: Bamboo lo tiene que generar, publicar y recuperar en Kingdee. Falta definir con el equipo de China cómo se refleja en el `CMK_LS_OrderBill`. Mientras tanto ERP-MX **no envía a K3** una pre-orden con cupones vivos (`PreorderPurchaseCoupons.Status = 'PENDIENTE'`), para que el POS no cobre el precio completo.
+
+Si algo no cuadra (sucursal, CEDIS, vendedor, terminal o cliente inexistentes, material fuera del catálogo o sin precio, materiales repetidos), la API responde `400` con `{ "message": "..." }`. El alta y la marca de CEDIS van en una sola transacción.
+
+**Despliegue:** requiere `sync_preorders/sql/09_cedis.sql` y `10_cedis_cupones_direccion.sql` en la BD del ERP (copias en `sql/2026-11-10_*`). Ahí también está la tabla `PreorderPurchaseWarehouseUsers`, donde se da de alta qué almacén atiende cada almacenista de CEDIS. El filtro de tableros por almacén se enciende en el `config.php` del ERP con `'preorderFilterByWarehouse' => true`.
+
+## API 15: Inventory
+
+Existencias tal como las tiene Bamboo (su copia sincronizada de Kingdee). Solo lectura; requiere autenticación (API key o JWT) como el resto. Las usa el inventario parcial de Flowmo: el conteo a ciegas compara lo que cuenta el personal contra `erpStock`.
+
+| Endpoint | Para qué |
+|---|---|
+| `GET /api/inventory/warehouses` | Todos los almacenes: `code`, `name`, `category` (p. ej. `CEDIS`) y `salesEnabled`. |
+| `GET /api/inventory/categories?warehouseCode=80105` | Las categorías de los productos de la sucursal del almacén, con `products` y `productsWithStock`. |
+| `GET /api/inventory/stock?warehouseCode=80105&categoryCodes=06002002,06002003` | Existencia por producto en el almacén. |
+| `GET /api/inventory/reserved?warehouseCodes=80105` | Lo apartado por pedidos pagados que siguen en surtido (por SKU y almacén). |
+
+### Existencia por almacén (`/api/inventory/stock`)
+
+Filtros: `warehouseCode` (obligatorio), `categoryCodes` y `skus` (separados por coma, hasta 500) y `onlyWithStock` (`true` = solo productos con existencia distinta de 0). Sin `warehouseCode`, o con un almacén que no existe, responde `400` con `{ "message": "..." }`.
+
+```json
+{
+  "generatedAt": "2026-12-01T12:10:00",
+  "warehouseCode": "80105",
+  "warehouseName": "Almacen San Martin",
+  "items": [
+    {
+      "sku": "001439",
+      "name": "Audifonos de monitoreo",
+      "unit": "PZA",
+      "categoryCode": "06002002",
+      "categoryName": "Audifonos",
+      "erpStock": 24,
+      "deliverableQty": 20,
+      "reservedQty": 4
+    }
+  ]
+}
+```
+
+- `erpStock`: lo que Kingdee tiene en el almacén (`starnet_inventories.actual_inventory_qty`). **Un conteo físico se compara contra esta cifra**: lo apartado sigue en el anaquel hasta que sale.
+- `deliverableQty`: lo que Bamboo puede entregar desde ese almacén (`deliverable_qty`).
+- `reservedQty`: lo apartado por pedidos pagados en surtido, con la misma regla que `/reserved`.
+- Los productos son por sucursal (`starnet_products.branch_id`): se listan los de la sucursal del almacén, uno por código (si el código está repetido, el de menor id). Un producto sin renglón en `starnet_inventories` sale con existencia 0.
+- El nombre de la categoría sale de `starnet_products_categories` por su código; si el código no tiene nombre, `categoryName` va vacío.
+- `unit`: unidad del producto (`starnet_products.unit`); puede venir vacía.
+- **Costo unitario: no está en Bamboo.** `starnet_products` solo tiene precios de venta (`retail_price`, `wholesale_price`, `vip_price`, `price4`…`price8`); para valorizar faltantes y sobrantes a costo hay que traerlo de Kingdee.
+- **Frescura:** es la copia de Kingdee que guarda Bamboo. Revisado el 2026-12-01: `starnet_inventories.updated_at` solo cambió en 8 de 67,477 renglones en 48 h, así que esa columna no sirve para saber cada cuánto se sincroniza. Confirmar con quien mantiene la sincronización antes de usarlo como «tiempo real».
+- Probado contra BambooERP (2026-12-01, almacén 80111 San Martín): 73 almacenes, 282 categorías, 657 productos con existencia; existencia y apartado iguales a `/reserved` en 40 de 40 SKUs; respuestas de 50 a 600 ms.
 
 ## Testing
 

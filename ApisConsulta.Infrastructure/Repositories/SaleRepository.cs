@@ -32,6 +32,7 @@ public class SaleRepository : ISaleRepository
         var branchCode = filter.BranchCode;
         var warehouseStatusId = filter.WarehouseStatusId;
         var onlyQuotations = filter.OnlyQuotations;
+        var deliveryMethod = filter.DeliveryMethod;
         var offset = (filter.Page - 1) * filter.PageSize;
         var pageSize = filter.PageSize;
 
@@ -64,7 +65,11 @@ public class SaleRepository : ISaleRepository
                         WHERE cur.rn = 1 AND cur.status_id = {warehouseStatusId}))
                   AND ({onlyQuotations} IS NULL OR {onlyQuotations} = 0 OR NOT EXISTS (
                         SELECT 1 FROM startnet_sales_orders_picking_assignment pa
-                        WHERE pa.order_id = q.id))")
+                        WHERE pa.order_id = q.id))
+                  AND ({deliveryMethod} IS NULL OR
+                        CASE WHEN ISNULL(q.IsFletera, 0) = 1 THEN 'FREIGHT'
+                             WHEN ISNULL(q.is_deliver, 0) = 1 THEN 'PARCEL'
+                             ELSE 'PICKUP' END = {deliveryMethod})")
             .FirstOrDefaultAsync();
 
         if (total == 0)
@@ -90,6 +95,9 @@ public class SaleRepository : ISaleRepository
                     br.name                     AS Branch,
                     q.usuarioId                 AS SellerId,
                     LTRIM(RTRIM(ISNULL(u.vchNombre, '') + ' ' + ISNULL(u.vchApellidos, ''))) AS Seller,
+                    CASE WHEN ISNULL(q.IsFletera, 0) = 1 THEN 'FREIGHT'
+                         WHEN ISNULL(q.is_deliver, 0) = 1 THEN 'PARCEL'
+                         ELSE 'PICKUP' END      AS DeliveryMethod,
                     ISNULL(q.status_id, 0)      AS StatusId,
                     ISNULL(s.name, '')          AS StatusRaw,
                     ISNULL(q.quantity, 0)       AS Units,
@@ -124,6 +132,10 @@ public class SaleRepository : ISaleRepository
                   AND ({onlyQuotations} IS NULL OR {onlyQuotations} = 0 OR NOT EXISTS (
                         SELECT 1 FROM startnet_sales_orders_picking_assignment pa
                         WHERE pa.order_id = q.id))
+                  AND ({deliveryMethod} IS NULL OR
+                        CASE WHEN ISNULL(q.IsFletera, 0) = 1 THEN 'FREIGHT'
+                             WHEN ISNULL(q.is_deliver, 0) = 1 THEN 'PARCEL'
+                             ELSE 'PICKUP' END = {deliveryMethod})
                 ORDER BY q.id DESC
                 OFFSET {offset} ROWS FETCH NEXT {pageSize} ROWS ONLY")
             .ToListAsync();
@@ -149,6 +161,7 @@ public class SaleRepository : ISaleRepository
                     Branch = r.Branch,
                     SellerId = r.SellerId,
                     Seller = string.IsNullOrWhiteSpace(r.Seller) ? null : r.Seller,
+                    DeliveryMethod = r.DeliveryMethod,
                     StatusId = r.StatusId,
                     StatusRaw = r.StatusRaw,
                     Status = SaleStatusMapper.Map(r.StatusRaw),
@@ -216,6 +229,9 @@ public class SaleRepository : ISaleRepository
                     u.code_seller                       AS SellerCode,
                     u.vchCorreo                         AS SellerEmail,
                     u.vchUsuario                        AS SellerUsername,
+                    CASE WHEN ISNULL(q.IsFletera, 0) = 1 THEN 'FREIGHT'
+                         WHEN ISNULL(q.is_deliver, 0) = 1 THEN 'PARCEL'
+                         ELSE 'PICKUP' END              AS DeliveryMethod,
                     ISNULL(q.status_id, 0)              AS StatusId,
                     ISNULL(s.name, '')                  AS StatusRaw,
                     ISNULL(q.quantity, 0)               AS Units,
@@ -346,6 +362,7 @@ public class SaleRepository : ISaleRepository
                     Zone = header.DepartmentZone
                 }
                 : null,
+            DeliveryMethod = header.DeliveryMethod,
             Status = new SaleStatusResponse
             {
                 StatusId = header.StatusId,
@@ -538,6 +555,7 @@ public class SaleRepository : ISaleRepository
         public string? Branch { get; set; }
         public int? SellerId { get; set; }
         public string? Seller { get; set; }
+        public string? DeliveryMethod { get; set; }
         public int StatusId { get; set; }
         public string? StatusRaw { get; set; }
         public int Units { get; set; }
@@ -568,6 +586,7 @@ public class SaleRepository : ISaleRepository
         public string? SellerCode { get; set; }
         public string? SellerEmail { get; set; }
         public string? SellerUsername { get; set; }
+        public string? DeliveryMethod { get; set; }
         public int StatusId { get; set; }
         public string? StatusRaw { get; set; }
         public int Units { get; set; }

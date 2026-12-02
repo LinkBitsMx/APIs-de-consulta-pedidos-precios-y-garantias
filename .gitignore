@@ -18,3 +18,7 @@ appsettings.Production.json
 .DS_Store
 Thumbs.db
 publish/
+
+# Compilaciones para desplegar (publish-AAAAMMDD-tema y su zip)
+publish-*/
+publish-*.zip

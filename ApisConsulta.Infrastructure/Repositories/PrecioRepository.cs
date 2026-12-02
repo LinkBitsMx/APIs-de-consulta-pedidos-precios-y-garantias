@@ -21,7 +21,8 @@ public class PrecioRepository : IPrecioRepository
                     CONVERT(VARCHAR(50), id) AS ProductoId,
                     code            AS Codigo,
                     name            AS Nombre,
-                    spec            AS Sku
+                    spec            AS Sku,
+                    descrip_corta   AS Descripcion
                 FROM starnet_products
                 WHERE disabled = 0
                   AND (code = {identificador} OR spec = {identificador})
@@ -65,6 +66,7 @@ public class PrecioRepository : IPrecioRepository
             Codigo = producto.Codigo,
             Nombre = producto.Nombre,
             Sku = producto.Sku,
+            Descripcion = string.IsNullOrWhiteSpace(producto.Descripcion) ? null : producto.Descripcion.Trim(),
             PreciosPorSucursal = precios
         };
     }
@@ -75,5 +77,6 @@ public class PrecioRepository : IPrecioRepository
         public string? Codigo { get; set; }
         public string? Nombre { get; set; }
         public string? Sku { get; set; }
+        public string? Descripcion { get; set; }
     }
 }

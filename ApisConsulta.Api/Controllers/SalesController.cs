@@ -25,6 +25,16 @@ public class SalesController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetSales([FromQuery] SalesFilter filter)
     {
+        if (!string.IsNullOrWhiteSpace(filter.DeliveryMethod)
+            && !SalesFilter.DeliveryMethods.Contains(filter.DeliveryMethod.Trim().ToUpperInvariant()))
+        {
+            return BadRequest(new
+            {
+                message = $"deliveryMethod '{filter.DeliveryMethod}' is not valid. Use "
+                    + string.Join(", ", SalesFilter.DeliveryMethods) + "."
+            });
+        }
+
         var result = await _mediator.Send(new GetSalesQuery { Filter = filter });
         return Ok(result);
     }

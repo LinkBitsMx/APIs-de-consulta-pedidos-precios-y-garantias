@@ -8,6 +8,9 @@ public class GetPreOrdenesQuery : IRequest<IReadOnlyList<PreOrdenResumenResponse
 {
     /// <summary>Filtro opcional por estatus (PENDIENTE, TOMADA, CONVERTIDA, CANCELADA).</summary>
     public string? Status { get; set; }
+
+    /// <summary>Filtro opcional por número de pedido del sistema externo (orderNo).</summary>
+    public string? OrderNo { get; set; }
 }
 
 public class GetPreOrdenesQueryHandler
@@ -19,5 +22,5 @@ public class GetPreOrdenesQueryHandler
 
     public Task<IReadOnlyList<PreOrdenResumenResponse>> Handle(
         GetPreOrdenesQuery request, CancellationToken cancellationToken)
-        => _repository.GetAllAsync(request.Status);
+        => _repository.GetAllAsync(request.Status, request.OrderNo);
 }

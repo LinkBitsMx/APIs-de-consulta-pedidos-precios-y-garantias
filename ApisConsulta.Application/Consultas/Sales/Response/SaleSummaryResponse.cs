@@ -30,6 +30,9 @@ public class SaleSummaryResponse
 
     public string? Seller { get; set; }
 
+    /// <summary><c>PICKUP</c>, <c>PARCEL</c> or <c>FREIGHT</c>. Same rule as the <c>deliveryMethod</c> filter.</summary>
+    public string? DeliveryMethod { get; set; }
+
     public int StatusId { get; set; }
 
     /// <summary>Status name exactly as stored in BambooERP (in Spanish).</summary>
