@@ -48,6 +48,22 @@ public class GetPreOrdersDetailQueryHandler
         ["SIN_STOCK"] = "OUT_OF_STOCK",
     };
 
+    private static readonly Dictionary<string, string> DeliveryEsToEn = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["RECOLECCION"] = "PICKUP",
+        ["PAQUETERIA"] = "PARCEL",
+        ["FLETERA"] = "FREIGHT",
+    };
+
+    private static readonly Dictionary<string, string> PaymentEsToEn = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["EFECTIVO"] = "CASH",
+        ["TARJETA_CREDITO"] = "CREDIT_CARD",
+        ["TARJETA_DEBITO"] = "DEBIT_CARD",
+        ["TRANSFERENCIA"] = "TRANSFER",
+        ["DEPOSITO"] = "CASH_DEPOSIT",
+    };
+
     public async Task<IReadOnlyList<PreOrderResponse>> Handle(
         GetPreOrdersDetailQuery request, CancellationToken cancellationToken)
     {
@@ -75,6 +91,34 @@ public class GetPreOrdersDetailQueryHandler
         IsApproved = p.IsApproved,
         Total = p.Total,
         CreatedAt = p.CreatedAt,
+        BranchCode = p.BranchCode,
+        BranchName = p.BranchName,
+        DeliveryMethod = p.DeliveryMethod != null && DeliveryEsToEn.TryGetValue(p.DeliveryMethod, out var dm)
+            ? dm
+            : p.DeliveryMethod,
+        PickupWarehouseCode = p.PickupWarehouseCode,
+        PickupWarehouseName = p.PickupWarehouseName,
+        SellerCode = p.SellerCode,
+        SellerName = p.SellerName,
+        DeliveryServiceId = p.DeliveryServiceId,
+        DeliveryServiceName = p.DeliveryServiceName,
+        FleteraCode = p.FleteraCode,
+        ShippingAddress = p.ShippingAddress,
+        Payments = p.Payments.Select(pg => new PreOrderPaymentResponse
+        {
+            Method = PaymentEsToEn.TryGetValue(pg.Method, out var pm) ? pm : pg.Method,
+            PaymentFormId = pg.PaymentFormId,
+            Amount = pg.Amount,
+            PaymentDate = pg.PaymentDate,
+        }).ToList(),
+        PaymentSchedule = p.PaymentSchedule,
+        BranchNote = p.BranchNote,
+        OrderNo = p.OrderNo,
+        OrderDate = p.OrderDate,
+        WarehouseGroup = p.WarehouseGroup,
+        WarehouseCodes = p.WarehouseCodes,
+        CouponDiscount = p.CouponDiscount,
+        Coupons = p.Coupons,
         Items = p.Items.Select(MapItem).ToList(),
     };
 
@@ -85,6 +129,7 @@ public class GetPreOrdersDetailQueryHandler
         Quantity = i.Quantity,
         UnitPrice = i.UnitPrice,
         Amount = i.Amount,
+        WarehouseCodes = i.WarehouseCodes,
         AvailableStock = i.StockDisponible,
         CoveredQuantity = i.CantidadCubierta,
         ShortageQuantity = i.CantidadAgotada,

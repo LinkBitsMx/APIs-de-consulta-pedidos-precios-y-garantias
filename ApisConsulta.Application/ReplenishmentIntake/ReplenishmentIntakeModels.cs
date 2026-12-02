@@ -1,0 +1,173 @@
+using System.Text.Json.Serialization;
+
+namespace ApisConsulta.Application.ReplenishmentIntake;
+
+/// <summary>
+/// Error codes of the replenishment intake contract (V1.2). The same code travels in the
+/// body; the HTTP status only groups them.
+/// </summary>
+public static class IntakeCodes
+{
+    public const int Ok = 0;
+    public const int SkuNotFound = 40001;
+    public const int StoreNotFound = 40002;
+    public const int CedisNotAllowed = 40003;
+    public const int InvalidData = 40004;
+    public const int StoreNotEnabled = 40005;
+    public const int InvalidKey = 40101;
+    public const int OrderNotFound = 40401;
+    public const int OrderNoConflict = 40901;
+    public const int CannotCancel = 40902;
+    public const int InternalError = 50000;
+}
+
+/// <summary>Statuses of a received order (V0.2 §3.2 c). This stage only uses the first and the last.</summary>
+public static class IntakeStatuses
+{
+    public const string PendingItReview = "pending_it_review";
+    public const string PendingApproval = "pending_approval";
+    public const string Rejected = "rejected";
+    public const string Cancelled = "cancelled";
+
+    /// <summary>Statuses where the external system may still cancel (V0.2 §3.4).</summary>
+    public static readonly string[] Cancellable = [PendingItReview, PendingApproval, Rejected];
+}
+
+// ── Request (push V1.1 of the replenishment system) ─────────────────────────────────
+
+public class PushRequest
+{
+    [JsonPropertyName("order")] public PushOrder? Order { get; set; }
+    [JsonPropertyName("items")] public List<PushItem>? Items { get; set; }
+}
+
+public class PushOrder
+{
+    [JsonPropertyName("order_no")] public string? OrderNo { get; set; }
+    [JsonPropertyName("original_order_no")] public string? OriginalOrderNo { get; set; }
+    [JsonPropertyName("source_system")] public string? SourceSystem { get; set; }
+    [JsonPropertyName("store_code")] public string? StoreCode { get; set; }
+    [JsonPropertyName("store_name")] public string? StoreName { get; set; }
+    [JsonPropertyName("replenish_days")] public int? ReplenishDays { get; set; }
+    [JsonPropertyName("sku_count")] public int? SkuCount { get; set; }
+    [JsonPropertyName("total_replenish_qty")] public int? TotalReplenishQty { get; set; }
+    [JsonPropertyName("operator_name")] public string? OperatorName { get; set; }
+    [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
+    [JsonPropertyName("remark")] public string? Remark { get; set; }
+}
+
+public class PushItem
+{
+    [JsonPropertyName("line_no")] public int? LineNo { get; set; }
+    [JsonPropertyName("sku_id")] public string? SkuId { get; set; }
+    [JsonPropertyName("sku_model")] public string? SkuModel { get; set; }
+    [JsonPropertyName("source_warehouse_name")] public string? SourceWarehouseName { get; set; }
+    [JsonPropertyName("source_warehouse_code")] public string? SourceWarehouseCode { get; set; }
+    [JsonPropertyName("replenish_qty")] public int? ReplenishQty { get; set; }
+    [JsonPropertyName("carton_spec")] public int? CartonSpec { get; set; }
+}
+
+public class CancelRequest
+{
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+}
+
+// ── Responses ──────────────────────────────────────────────────────────────────────
+
+public class IntakeResponse
+{
+    [JsonPropertyName("code")] public int Code { get; set; }
+    [JsonPropertyName("message")] public string Message { get; set; } = string.Empty;
+    [JsonPropertyName("data")] public object? Data { get; set; }
+}
+
+/// <summary>What the controller returns: HTTP status plus the contract body.</summary>
+public class IntakeResult
+{
+    public int HttpStatus { get; set; }
+    public IntakeResponse Body { get; set; } = new();
+
+    /// <summary>Already serialized body (an idempotent retry returns the original response as is).</summary>
+    public string? RawBody { get; set; }
+
+    public static IntakeResult Fail(int httpStatus, int code, string message, object? data = null)
+        => new() { HttpStatus = httpStatus, Body = new IntakeResponse { Code = code, Message = message, Data = data } };
+}
+
+public class PushAcceptedData
+{
+    [JsonPropertyName("order_no")] public string OrderNo { get; set; } = string.Empty;
+    [JsonPropertyName("status")] public string Status { get; set; } = string.Empty;
+    [JsonPropertyName("accepted_lines")] public int AcceptedLines { get; set; }
+    [JsonPropertyName("warnings")] public int Warnings { get; set; }
+    [JsonPropertyName("bamboo_orders")] public List<BambooOrderData> BambooOrders { get; set; } = [];
+}
+
+public class BambooOrderData
+{
+    [JsonPropertyName("source_warehouse_code")] public string SourceWarehouseCode { get; set; } = string.Empty;
+    [JsonPropertyName("bamboo_order_no")] public string BambooOrderNo { get; set; } = string.Empty;
+    [JsonPropertyName("status")] public string Status { get; set; } = string.Empty;
+    [JsonPropertyName("lines")] public int Lines { get; set; }
+}
+
+public class LineError
+{
+    [JsonPropertyName("line_no")] public int? LineNo { get; set; }
+    [JsonPropertyName("sku_id")] public string? SkuId { get; set; }
+    [JsonPropertyName("source_warehouse_code")] public string? SourceWarehouseCode { get; set; }
+    [JsonPropertyName("code")] public int Code { get; set; }
+    [JsonPropertyName("message")] public string Message { get; set; } = string.Empty;
+}
+
+public class RejectedData
+{
+    [JsonPropertyName("order_no")] public string? OrderNo { get; set; }
+    [JsonPropertyName("errors")] public List<LineError> Errors { get; set; } = [];
+}
+
+public class OrderDetailData
+{
+    [JsonPropertyName("order_no")] public string OrderNo { get; set; } = string.Empty;
+    [JsonPropertyName("original_order_no")] public string? OriginalOrderNo { get; set; }
+    [JsonPropertyName("store_code")] public string StoreCode { get; set; } = string.Empty;
+    [JsonPropertyName("status")] public string Status { get; set; } = string.Empty;
+    [JsonPropertyName("received_at")] public DateTime ReceivedAt { get; set; }
+    [JsonPropertyName("cancelled_at")] public DateTime? CancelledAt { get; set; }
+    [JsonPropertyName("cancel_reason")] public string? CancelReason { get; set; }
+    [JsonPropertyName("bamboo_orders")] public List<BambooOrderData> BambooOrders { get; set; } = [];
+    [JsonPropertyName("items")] public List<OrderLineData> Items { get; set; } = [];
+}
+
+public class OrderLineData
+{
+    [JsonPropertyName("line_no")] public int LineNo { get; set; }
+    [JsonPropertyName("sku_id")] public string SkuId { get; set; } = string.Empty;
+    [JsonPropertyName("source_warehouse_code")] public string SourceWarehouseCode { get; set; } = string.Empty;
+    [JsonPropertyName("replenish_qty")] public int ReplenishQty { get; set; }
+    [JsonPropertyName("bamboo_order_no")] public string? BambooOrderNo { get; set; }
+}
+
+// ── Repository models ──────────────────────────────────────────────────────────────
+
+public class ExistingOrder
+{
+    public int Id { get; set; }
+    public string OrderNo { get; set; } = string.Empty;
+    public string ContentHash { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public string? ResponseJson { get; set; }
+}
+
+public class IntakeStore
+{
+    public string StoreCode { get; set; } = string.Empty;
+    public bool Enabled { get; set; }
+}
+
+public class CreatedRequest
+{
+    public string SourceWarehouseCode { get; set; } = string.Empty;
+    public string BambooOrderNo { get; set; } = string.Empty;
+    public int Lines { get; set; }
+}

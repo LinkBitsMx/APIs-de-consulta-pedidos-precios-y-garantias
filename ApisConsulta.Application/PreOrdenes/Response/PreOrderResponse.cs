@@ -18,7 +18,65 @@ public class PreOrderResponse
     public bool IsApproved { get; set; }
     public decimal Total { get; set; }
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>Branch code (<c>departments.code</c>).</summary>
+    public string? BranchCode { get; set; }
+    public string? BranchName { get; set; }
+
+    /// <summary>PICKUP, PARCEL or FREIGHT; null on older pre-orders.</summary>
+    public string? DeliveryMethod { get; set; }
+
+    /// <summary>CEDIS where the customer picks up (PICKUP only); null = at the branch.</summary>
+    public string? PickupWarehouseCode { get; set; }
+    public string? PickupWarehouseName { get; set; }
+
+    /// <summary>Salesperson of the order (Kingdee seller code and name); null if not sent.</summary>
+    public string? SellerCode { get; set; }
+    public string? SellerName { get; set; }
+
+    /// <summary>Parcel service (<c>delivery_services_config.Id</c>), only for PARCEL.</summary>
+    public int? DeliveryServiceId { get; set; }
+    public string? DeliveryServiceName { get; set; }
+
+    /// <summary>Freight carrier code, only for FREIGHT.</summary>
+    public string? FleteraCode { get; set; }
+
+    public ShippingAddressResponse? ShippingAddress { get; set; }
+
+    public List<PreOrderPaymentResponse> Payments { get; set; } = [];
+
+    /// <summary>Time slot / shift given by the customer.</summary>
+    public string? PaymentSchedule { get; set; }
+
+    /// <summary>Note for the branch.</summary>
+    public string? BranchNote { get; set; }
+
+    /// <summary>Order number in the Online Store.</summary>
+    public string? OrderNo { get; set; }
+    public DateTime? OrderDate { get; set; }
+
+    /// <summary>Warehouse group chosen by the customer: CDMX, GDL or CDMX+GDL.</summary>
+    public string? WarehouseGroup { get; set; }
+
+    /// <summary>Kingdee codes of the group's warehouses.</summary>
+    public List<string> WarehouseCodes { get; set; } = [];
+
+    public decimal? CouponDiscount { get; set; }
+    public List<PreOrdenCuponResponse> Coupons { get; set; } = [];
+
     public List<PreOrderItemResponse> Items { get; set; } = [];
+}
+
+public class PreOrderPaymentResponse
+{
+    /// <summary>CASH, CREDIT_CARD, DEBIT_CARD, TRANSFER or CASH_DEPOSIT.</summary>
+    public string Method { get; set; } = string.Empty;
+
+    /// <summary><c>sat_FormaPago.ID</c>.</summary>
+    public int PaymentFormId { get; set; }
+
+    public decimal Amount { get; set; }
+    public DateTime? PaymentDate { get; set; }
 }
 
 public class PreOrderItemResponse
@@ -28,6 +86,9 @@ public class PreOrderItemResponse
     public int Quantity { get; set; }
     public decimal UnitPrice { get; set; }
     public decimal Amount { get; set; }
+
+    /// <summary>Kingdee warehouse codes the product can be fulfilled from; empty = any.</summary>
+    public List<string> WarehouseCodes { get; set; } = [];
 
     /// <summary>Total deliverable stock across all sales warehouses.</summary>
     public int AvailableStock { get; set; }

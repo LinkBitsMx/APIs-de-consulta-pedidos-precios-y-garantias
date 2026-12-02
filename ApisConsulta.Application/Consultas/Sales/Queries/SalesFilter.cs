@@ -37,6 +37,16 @@ public class SalesFilter
     public bool? OnlyQuotations { get; set; }
 
     /// <summary>
+    /// How the sale is delivered, with the same rule as BambooERP (FormEnvio):
+    /// <c>FREIGHT</c> when <c>quotation.IsFletera = 1</c>, else <c>PARCEL</c> when
+    /// <c>quotation.is_deliver = 1</c> (parcel services and LinkBits local delivery),
+    /// else <c>PICKUP</c> (the customer picks the order up).
+    /// </summary>
+    public string? DeliveryMethod { get; set; }
+
+    public static readonly string[] DeliveryMethods = ["PICKUP", "PARCEL", "FREIGHT"];
+
+    /// <summary>
     /// Include the payments of every sale in the list. Off by default: it costs one extra
     /// query per page, so it is only paid for when asked.
     /// </summary>
@@ -61,6 +71,7 @@ public class SalesFilter
         IncludePayments = IncludePayments,
         BranchCode = string.IsNullOrWhiteSpace(BranchCode) ? null : BranchCode.Trim(),
         OnlyQuotations = OnlyQuotations,
+        DeliveryMethod = string.IsNullOrWhiteSpace(DeliveryMethod) ? null : DeliveryMethod.Trim().ToUpperInvariant(),
         Page = Page < 1 ? 1 : Page,
         PageSize = PageSize switch
         {

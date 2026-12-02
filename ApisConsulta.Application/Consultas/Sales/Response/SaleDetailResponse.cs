@@ -23,6 +23,12 @@ public class SaleDetailResponse
     /// <summary>Department the sale belongs to (<c>departments</c>). Null when the sale has none.</summary>
     public SaleDepartmentResponse? Department { get; set; }
 
+    /// <summary>
+    /// <c>PICKUP</c>, <c>PARCEL</c> or <c>FREIGHT</c>. Same rule as the
+    /// <c>deliveryMethod</c> filter of the sales list.
+    /// </summary>
+    public string? DeliveryMethod { get; set; }
+
     public SaleStatusResponse Status { get; set; } = new();
     public SaleTotalsResponse Totals { get; set; } = new();
     public SaleInvoicingResponse Invoicing { get; set; } = new();

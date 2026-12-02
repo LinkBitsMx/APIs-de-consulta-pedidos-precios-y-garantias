@@ -1,4 +1,5 @@
 using ApisConsulta.Application.Interfaces;
+using ApisConsulta.Application.PreOrdenes.Models;
 using ApisConsulta.Application.PreOrdenes.Requests;
 using ApisConsulta.Application.PreOrdenes.Response;
 using ApisConsulta.Infrastructure.Persistence;
@@ -26,9 +27,131 @@ public class PreOrdenRepository : IPreOrdenRepository
         return total > 0;
     }
 
-    public async Task<PreOrdenResponse> CrearAsync(CrearPreOrdenRequest request)
+    public async Task<SucursalInfo?> GetSucursalAsync(string branchCode)
+    {
+        return await _context.Database
+            .SqlQuery<SucursalInfo>($@"
+                SELECT TOP 1
+                    id   AS DepartmentId,
+                    code AS Code,
+                    name AS Name
+                FROM departments
+                WHERE code = {branchCode}")
+            .FirstOrDefaultAsync();
+    }
+
+    public async Task<IReadOnlyList<PaqueteriaOpcionResponse>> GetPaqueteriasAsync(string postalCode)
+    {
+        // Mismo filtro que ERP-MX (Clientes.Class.php, getPaqueteriasNormalesByCP).
+        return await _context.Database
+            .SqlQuery<PaqueteriaOpcionResponse>($@"
+                SELECT DISTINCT
+                    dsc.Id   AS Id,
+                    dsc.name AS Name
+                FROM delivery_coverage dc
+                INNER JOIN delivery_services_config dsc ON dsc.Id = dc.delivery_id
+                WHERE dc.postal_code = {postalCode}
+                  AND dsc.statusId = 1
+                  AND dc.isEnable = 1
+                ORDER BY dsc.name")
+            .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<FleteraOpcionResponse>> GetFleterasAsync()
+    {
+        // Mismo filtro que la lista de fleteras de la cotización en ERP-MX
+        // (system/modal/quotation.php): productos de la categoría de envíos que no son
+        // un servicio de paquetería configurado ni una paquetería conocida por nombre.
+        return await _context.Database
+            .SqlQuery<FleteraOpcionResponse>($@"
+                SELECT
+                    sp.code      AS Code,
+                    MAX(sp.name) AS Name
+                FROM starnet_products sp
+                WHERE sp.category_id = '06002002'
+                  AND NOT EXISTS (SELECT 1 FROM delivery_services_config dsc WHERE dsc.codeProduct = sp.code)
+                  AND sp.name NOT LIKE '%ODM%'
+                  AND sp.name NOT LIKE '%Paquete Express%'
+                  AND sp.name NOT LIKE '%FedEx%'
+                  AND sp.name NOT LIKE '%Sendex%'
+                  AND sp.name NOT LIKE '%DHL%'
+                  AND sp.name NOT LIKE '%PaqueteExpress%'
+                GROUP BY sp.code
+                ORDER BY MAX(sp.name)")
+            .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<CedisOpcionResponse>> GetCedisAsync()
+    {
+        // Mismo catálogo que GET /api/compra-anticipada/cedis.
+        return await _context.Database
+            .SqlQuery<CedisOpcionResponse>($@"
+                SELECT
+                    LTRIM(RTRIM(w.code))  AS Code,
+                    ISNULL(MAX(w.name), '') AS Name
+                FROM starnet_warehouses w
+                WHERE w.category = 'CEDIS'
+                  -- En el ERP is_locked = 1 es almacén HABILITADO (Habilitar pone 1,
+                  -- Bloquear pone 0); con = 0 se ofrecían solo los deshabilitados.
+                  AND w.is_locked = 1
+                GROUP BY LTRIM(RTRIM(w.code))
+                ORDER BY LTRIM(RTRIM(w.code))")
+            .ToListAsync();
+    }
+
+    public async Task<VendedorInfo?> GetVendedorAsync(string sellerCode)
+    {
+        // Si el código se repite, gana el usuario más reciente.
+        return await _context.Database
+            .SqlQuery<VendedorInfo>($@"
+                SELECT TOP 1
+                    u.idUsuario AS Id,
+                    LTRIM(RTRIM(u.code_seller)) AS Code,
+                    LTRIM(RTRIM(ISNULL(u.vchNombre, '') + ' ' + ISNULL(u.vchApellidos, ''))) AS Name
+                FROM catUsers u
+                WHERE LTRIM(RTRIM(u.code_seller)) = {sellerCode}
+                  AND u.idEstatus = 1
+                ORDER BY u.idUsuario DESC")
+            .FirstOrDefaultAsync();
+    }
+
+    public async Task<bool> ExisteCuponAsync(string code)
+    {
+        var total = await _context.Database
+            .SqlQuery<int>($@"
+                SELECT COUNT(1) AS [Value]
+                FROM request_quotation_coupons
+                WHERE external_code = {code}
+                  AND cancelled_at IS NULL")
+            .FirstOrDefaultAsync();
+
+        return total > 0;
+    }
+
+    public async Task<string?> GetFolioPorPedidoAsync(string orderNo)
+    {
+        return await _context.Database
+            .SqlQuery<string>($@"
+                SELECT TOP 1 ISNULL(folio, CAST(id AS varchar(20))) AS [Value]
+                FROM request_quotation
+                WHERE external_order_no = {orderNo}")
+            .FirstOrDefaultAsync();
+    }
+
+    public async Task<IReadOnlyList<string>> GetAlmacenesExistentesAsync(string codigos)
+    {
+        return await _context.Database
+            .SqlQuery<string>($@"
+                SELECT DISTINCT w.code AS [Value]
+                FROM starnet_warehouses w
+                JOIN STRING_SPLIT({codigos}, ',') sp ON sp.value = w.code")
+            .ToListAsync();
+    }
+
+    public async Task<PreOrdenResponse> CrearAsync(CrearPreOrdenRequest request, PreOrdenDatosResueltos resueltos)
     {
         var total = request.Items.Sum(i => i.Quantity * i.UnitPrice);
+        var warehouseCodes = UnirCodigos(request.Warehouses.Select(w => w.Code));
 
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
@@ -39,10 +162,20 @@ public class PreOrdenRepository : IPreOrdenRepository
             .SqlQuery<int>($@"
                 SET NOCOUNT ON;
                 DECLARE @IdsInsertados TABLE (Value INT);
-                INSERT INTO request_quotation (customer_code, email, telefono, notas, total, estatus, created_at)
+                INSERT INTO request_quotation
+                    (customer_code, email, telefono, notas, total, estatus, created_at,
+                     branch_code, department_id, delivery_method, delivery_service_id, fletera_code,
+                     payment_schedule, branch_note,
+                     coupon_discount, warehouse_group, warehouse_codes,
+                     external_order_no, external_order_date, pickup_warehouse_code, seller_id)
                 OUTPUT INSERTED.id INTO @IdsInsertados(Value)
                 VALUES ({request.CustomerCode}, {request.Email}, {request.Phone}, {request.Notes},
-                        {total}, 'PENDIENTE', GETDATE());
+                        {total}, 'PENDIENTE', GETDATE(),
+                        {resueltos.BranchCode}, {resueltos.DepartmentId}, {resueltos.DeliveryMethod},
+                        {resueltos.DeliveryServiceId}, {resueltos.FleteraCode},
+                        {request.PaymentSchedule}, {request.BranchNote},
+                        {resueltos.CouponDiscount}, {resueltos.WarehouseGroup}, {warehouseCodes},
+                        {request.OrderNo?.Trim()}, {request.OrderDate}, {resueltos.PickupWarehouseCode}, {resueltos.SellerId});
                 SELECT Value FROM @IdsInsertados;")
             .ToListAsync();
 
@@ -56,12 +189,48 @@ public class PreOrdenRepository : IPreOrdenRepository
         foreach (var item in request.Items)
         {
             var amount = item.Quantity * item.UnitPrice;
+            var itemWarehouseCodes = UnirCodigos(item.WarehouseCodes);
 
             await _context.Database.ExecuteSqlInterpolatedAsync($@"
                 INSERT INTO request_quotation_items
-                    (request_id, product_code, cantidad, precio_unitario, importe)
+                    (request_id, product_code, cantidad, precio_unitario, importe, warehouse_codes)
                 VALUES ({preOrdenId}, {item.ProductCode},
-                        {item.Quantity}, {item.UnitPrice}, {amount})");
+                        {item.Quantity}, {item.UnitPrice}, {amount}, {itemWarehouseCodes})");
+        }
+
+        var direccion = request.ShippingAddress;
+        if (direccion != null)
+        {
+            await _context.Database.ExecuteSqlInterpolatedAsync($@"
+                INSERT INTO request_quotation_address
+                    (request_id, recipient, telefono, codigo_postal, domicilio,
+                     colonia, municipio, estado, referencias, business_name, tax_id)
+                VALUES ({preOrdenId}, {direccion.Recipient}, {direccion.Phone}, {direccion.PostalCode},
+                        {direccion.Street}, {direccion.Neighborhood}, {direccion.City},
+                        {direccion.State}, {direccion.References},
+                        {direccion.BusinessName}, {direccion.TaxId})");
+        }
+
+        foreach (var pago in resueltos.Payments)
+        {
+            await _context.Database.ExecuteSqlInterpolatedAsync($@"
+                INSERT INTO request_quotation_payments
+                    (request_id, payment_method, payment_form_id, amount, payment_date)
+                VALUES ({preOrdenId}, {pago.Method}, {pago.PaymentFormId},
+                        {pago.Amount}, {pago.PaymentDate})");
+        }
+
+        // El cupón solo se guarda: el ERP lo crea en Kingdee y lo aplica como pago
+        // cuando la cotización pasa a estatus 29.
+        foreach (var cupon in request.Coupons)
+        {
+            await _context.Database.ExecuteSqlInterpolatedAsync($@"
+                INSERT INTO request_quotation_coupons
+                    (request_id, external_code, face_value, min_total, valid_from, valid_until,
+                     scope_count, scope_total)
+                VALUES ({preOrdenId}, {cupon.Code.Trim()}, {cupon.FaceValue}, {cupon.MinTotal},
+                        {cupon.ValidFrom?.Date}, {cupon.ValidUntil?.Date},
+                        {cupon.ScopeCount}, {cupon.ScopeTotal})");
         }
 
         await transaction.CommitAsync();
@@ -70,15 +239,17 @@ public class PreOrdenRepository : IPreOrdenRepository
         return (await GetByIdAsync(preOrdenId))!;
     }
 
-    public async Task<IReadOnlyList<PreOrdenResumenResponse>> GetAllAsync(string? estatus)
+    public async Task<IReadOnlyList<PreOrdenResumenResponse>> GetAllAsync(string? estatus, string? orderNo = null)
     {
         var filtro = string.IsNullOrWhiteSpace(estatus) ? null : estatus.Trim().ToUpper();
+        var pedido = string.IsNullOrWhiteSpace(orderNo) ? null : orderNo.Trim();
 
         return await _context.Database
             .SqlQuery<PreOrdenResumenResponse>($@"
                 SELECT
                     p.id                       AS Id,
                     p.folio                    AS Folio,
+                    p.external_order_no        AS OrderNo,
                     p.customer_code            AS CustomerCode,
                     p.estatus                  AS Status,
                     p.is_approved              AS IsApproved,
@@ -88,7 +259,8 @@ public class PreOrdenRepository : IPreOrdenRepository
                 FROM request_quotation p
                 LEFT JOIN request_quotation_items pi ON pi.request_id = p.id
                 WHERE ({filtro} IS NULL OR p.estatus = {filtro})
-                GROUP BY p.id, p.folio, p.customer_code, p.estatus, p.is_approved, p.total, p.created_at
+                  AND ({pedido} IS NULL OR p.external_order_no = {pedido})
+                GROUP BY p.id, p.folio, p.external_order_no, p.customer_code, p.estatus, p.is_approved, p.total, p.created_at
                 ORDER BY p.created_at DESC")
             .ToListAsync();
     }
@@ -123,7 +295,7 @@ public class PreOrdenRepository : IPreOrdenRepository
         if (cabeceras.Count == 0)
             return [];
 
-        var requestIds = cabeceras.Select(c => c.Id).ToList();
+        var requestIds = string.Join(",", cabeceras.Select(c => c.Id));
 
         var items = await _context.Database
             .SqlQuery<PreOrdenMetricItemRow>($@"
@@ -137,7 +309,7 @@ public class PreOrdenRepository : IPreOrdenRepository
                     CASE WHEN p.is_approved = 1 THEN pi.importe ELSE 0 END AS ConfirmedAmount
                 FROM request_quotation_items pi
                 INNER JOIN request_quotation p ON p.id = pi.request_id
-                WHERE pi.request_id IN ({requestIds})
+                JOIN STRING_SPLIT({requestIds}, ',') sp ON sp.value = pi.request_id
                 ORDER BY pi.request_id, pi.id")
             .ToListAsync();
 
@@ -177,22 +349,7 @@ public class PreOrdenRepository : IPreOrdenRepository
 
     public async Task<PreOrdenResponse?> GetByIdAsync(int id)
     {
-        var cabecera = await _context.Database
-            .SqlQuery<PreOrdenCabeceraRow>($@"
-                SELECT
-                    id            AS Id,
-                    folio         AS Folio,
-                    customer_code AS CustomerCode,
-                    email         AS Email,
-                    telefono    AS Phone,
-                    notas       AS Notes,
-                    estatus     AS Status,
-                    is_approved AS IsApproved,
-                    total       AS Total,
-                    created_at  AS CreatedAt
-                FROM request_quotation
-                WHERE id = {id}")
-            .FirstOrDefaultAsync();
+        var cabecera = (await ConsultarCabecerasAsync(id: id, estatus: null)).FirstOrDefault();
 
         if (cabecera == null)
             return null;
@@ -205,7 +362,8 @@ public class PreOrdenRepository : IPreOrdenRepository
                     product_code    AS ProductCode,
                     cantidad        AS Quantity,
                     precio_unitario AS UnitPrice,
-                    importe         AS Amount
+                    importe         AS Amount,
+                    warehouse_codes AS WarehouseCodes
                 FROM request_quotation_items
                 WHERE request_id = {id}
                 ORDER BY id")
@@ -218,50 +376,25 @@ public class PreOrdenRepository : IPreOrdenRepository
                 ProductCode = r.ProductCode,
                 Quantity = r.Quantity,
                 UnitPrice = r.UnitPrice,
-                Amount = r.Amount
+                Amount = r.Amount,
+                WarehouseCodes = SepararCodigos(r.WarehouseCodes)
             })
             .ToList();
 
         var stockRows = await ConsultarStockAsync(requestId: id, estatus: null);
         EnriquecerItems(id, items, stockRows);
 
-        return new PreOrdenResponse
-        {
-            Id = cabecera.Id,
-            Folio = cabecera.Folio,
-            CustomerCode = cabecera.CustomerCode,
-            Email = cabecera.Email,
-            Phone = cabecera.Phone,
-            Notes = cabecera.Notes,
-            Status = cabecera.Status,
-            IsApproved = cabecera.IsApproved,
-            Total = cabecera.Total,
-            CreatedAt = cabecera.CreatedAt,
-            Items = items
-        };
+        var preOrden = MapearCabecera(cabecera, items);
+        await CompletarDireccionYPagosAsync([preOrden]);
+
+        return preOrden;
     }
 
     public async Task<IReadOnlyList<PreOrdenResponse>> GetAllDetalladoAsync(string? estatus)
     {
         var filtro = string.IsNullOrWhiteSpace(estatus) ? null : estatus.Trim().ToUpper();
 
-        var cabeceras = await _context.Database
-            .SqlQuery<PreOrdenCabeceraRow>($@"
-                SELECT
-                    id            AS Id,
-                    folio         AS Folio,
-                    customer_code AS CustomerCode,
-                    email         AS Email,
-                    telefono    AS Phone,
-                    notas       AS Notes,
-                    estatus     AS Status,
-                    is_approved AS IsApproved,
-                    total       AS Total,
-                    created_at  AS CreatedAt
-                FROM request_quotation
-                WHERE ({filtro} IS NULL OR estatus = {filtro})
-                ORDER BY created_at DESC")
-            .ToListAsync();
+        var cabeceras = await ConsultarCabecerasAsync(id: null, estatus: filtro);
 
         if (cabeceras.Count == 0)
             return [];
@@ -274,7 +407,8 @@ public class PreOrdenRepository : IPreOrdenRepository
                     ri.product_code   AS ProductCode,
                     ri.cantidad       AS Quantity,
                     ri.precio_unitario AS UnitPrice,
-                    ri.importe        AS Amount
+                    ri.importe        AS Amount,
+                    ri.warehouse_codes AS WarehouseCodes
                 FROM request_quotation_items ri
                 JOIN request_quotation rq ON rq.id = ri.request_id
                 WHERE ({filtro} IS NULL OR rq.estatus = {filtro})
@@ -294,7 +428,8 @@ public class PreOrdenRepository : IPreOrdenRepository
                     ProductCode = r.ProductCode,
                     Quantity = r.Quantity,
                     UnitPrice = r.UnitPrice,
-                    Amount = r.Amount
+                    Amount = r.Amount,
+                    WarehouseCodes = SepararCodigos(r.WarehouseCodes)
                 }).ToList());
 
         var resultado = new List<PreOrdenResponse>(cabeceras.Count);
@@ -303,23 +438,220 @@ public class PreOrdenRepository : IPreOrdenRepository
             var items = itemsPorRequest.TryGetValue(cabecera.Id, out var lista) ? lista : [];
             EnriquecerItems(cabecera.Id, items, stockRows);
 
-            resultado.Add(new PreOrdenResponse
-            {
-                Id = cabecera.Id,
-                Folio = cabecera.Folio,
-                CustomerCode = cabecera.CustomerCode,
-                Email = cabecera.Email,
-                Phone = cabecera.Phone,
-                Notes = cabecera.Notes,
-                Status = cabecera.Status,
-                IsApproved = cabecera.IsApproved,
-                Total = cabecera.Total,
-                CreatedAt = cabecera.CreatedAt,
-                Items = items
-            });
+            resultado.Add(MapearCabecera(cabecera, items));
         }
 
+        await CompletarDireccionYPagosAsync(resultado);
+
         return resultado;
+    }
+
+    /// <summary>
+    /// Cabeceras de pre-orden por id o por estatus, con el nombre de la sucursal desde
+    /// <c>departments</c>.
+    /// </summary>
+    private async Task<List<PreOrdenCabeceraRow>> ConsultarCabecerasAsync(int? id, string? estatus)
+    {
+        return await _context.Database
+            .SqlQuery<PreOrdenCabeceraRow>($@"
+                SELECT
+                    rq.id               AS Id,
+                    rq.folio            AS Folio,
+                    rq.customer_code    AS CustomerCode,
+                    rq.email            AS Email,
+                    rq.telefono         AS Phone,
+                    rq.notas            AS Notes,
+                    rq.estatus          AS Status,
+                    rq.is_approved      AS IsApproved,
+                    rq.total            AS Total,
+                    rq.created_at       AS CreatedAt,
+                    rq.branch_code      AS BranchCode,
+                    d.name              AS BranchName,
+                    rq.delivery_method  AS DeliveryMethod,
+                    rq.delivery_service_id AS DeliveryServiceId,
+                    dsc.name            AS DeliveryServiceName,
+                    rq.fletera_code     AS FleteraCode,
+                    rq.payment_schedule AS PaymentSchedule,
+                    rq.branch_note      AS BranchNote,
+                    rq.external_order_no   AS OrderNo,
+                    rq.external_order_date AS OrderDate,
+                    rq.warehouse_group  AS WarehouseGroup,
+                    rq.warehouse_codes  AS WarehouseCodes,
+                    rq.coupon_discount  AS CouponDiscount,
+                    rq.pickup_warehouse_code AS PickupWarehouseCode,
+                    pw.name             AS PickupWarehouseName,
+                    LTRIM(RTRIM(su.code_seller)) AS SellerCode,
+                    LTRIM(RTRIM(ISNULL(su.vchNombre, '') + ' ' + ISNULL(su.vchApellidos, ''))) AS SellerName
+                FROM request_quotation rq
+                LEFT JOIN departments d ON d.id = rq.department_id
+                LEFT JOIN delivery_services_config dsc ON dsc.Id = rq.delivery_service_id
+                OUTER APPLY (SELECT TOP 1 w.name FROM starnet_warehouses w
+                              WHERE rq.pickup_warehouse_code IS NOT NULL
+                                AND LTRIM(RTRIM(w.code)) = rq.pickup_warehouse_code) pw
+                LEFT JOIN catUsers su ON su.idUsuario = rq.seller_id
+                WHERE ({id} IS NULL OR rq.id = {id})
+                  AND ({estatus} IS NULL OR rq.estatus = {estatus})
+                ORDER BY rq.created_at DESC")
+            .ToListAsync();
+    }
+
+    private static PreOrdenResponse MapearCabecera(PreOrdenCabeceraRow c, List<PreOrdenItemResponse> items) => new()
+    {
+        Id = c.Id,
+        Folio = c.Folio,
+        CustomerCode = c.CustomerCode,
+        Email = c.Email,
+        Phone = c.Phone,
+        Notes = c.Notes,
+        Status = c.Status,
+        IsApproved = c.IsApproved,
+        Total = c.Total,
+        CreatedAt = c.CreatedAt,
+        BranchCode = c.BranchCode,
+        BranchName = c.BranchName,
+        DeliveryMethod = c.DeliveryMethod,
+        DeliveryServiceId = c.DeliveryServiceId,
+        DeliveryServiceName = c.DeliveryServiceName,
+        FleteraCode = c.FleteraCode,
+        PaymentSchedule = c.PaymentSchedule,
+        BranchNote = c.BranchNote,
+        OrderNo = c.OrderNo,
+        OrderDate = c.OrderDate,
+        WarehouseGroup = c.WarehouseGroup,
+        WarehouseCodes = SepararCodigos(c.WarehouseCodes),
+        CouponDiscount = c.CouponDiscount,
+        PickupWarehouseCode = c.PickupWarehouseCode,
+        PickupWarehouseName = c.PickupWarehouseName,
+        SellerCode = c.SellerCode,
+        SellerName = c.SellerName,
+        Items = items
+    };
+
+    /// <summary>Códigos de almacén separados por coma; null si no viene ninguno.</summary>
+    private static string? UnirCodigos(IEnumerable<string>? codigos)
+    {
+        var limpios = (codigos ?? [])
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim())
+            .Distinct()
+            .ToList();
+
+        return limpios.Count == 0 ? null : string.Join(",", limpios);
+    }
+
+    /// <summary>"80103,80104" => ["80103", "80104"].</summary>
+    private static List<string> SepararCodigos(string? codigos) =>
+        string.IsNullOrWhiteSpace(codigos)
+            ? []
+            : codigos.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    /// <summary>Carga en un solo golpe la dirección de entrega, los pagos y los cupones de las pre-órdenes.</summary>
+    private async Task CompletarDireccionYPagosAsync(List<PreOrdenResponse> preOrdenes)
+    {
+        if (preOrdenes.Count == 0)
+            return;
+
+        var requestIds = string.Join(",", preOrdenes.Select(p => p.Id));
+
+        var direcciones = await _context.Database
+            .SqlQuery<DireccionRow>($@"
+                SELECT
+                    a.request_id    AS RequestId,
+                    a.recipient     AS Recipient,
+                    a.telefono      AS Phone,
+                    a.codigo_postal AS PostalCode,
+                    a.domicilio     AS Street,
+                    a.colonia       AS Neighborhood,
+                    a.municipio     AS City,
+                    a.estado        AS State,
+                    a.referencias   AS [References],
+                    a.business_name AS BusinessName,
+                    a.tax_id        AS TaxId
+                FROM request_quotation_address a
+                JOIN STRING_SPLIT({requestIds}, ',') sp ON sp.value = a.request_id")
+            .ToListAsync();
+
+        var pagos = await _context.Database
+            .SqlQuery<PagoRow>($@"
+                SELECT
+                    p.request_id      AS RequestId,
+                    p.payment_method  AS Method,
+                    p.payment_form_id AS PaymentFormId,
+                    p.amount          AS Amount,
+                    CAST(p.payment_date AS datetime) AS PaymentDate
+                FROM request_quotation_payments p
+                JOIN STRING_SPLIT({requestIds}, ',') sp ON sp.value = p.request_id
+                ORDER BY p.request_id, p.id")
+            .ToListAsync();
+
+        var cupones = await _context.Database
+            .SqlQuery<CuponRow>($@"
+                SELECT
+                    c.request_id    AS RequestId,
+                    c.external_code AS Code,
+                    c.face_value    AS FaceValue,
+                    c.min_total     AS MinTotal,
+                    CAST(c.valid_from AS datetime)  AS ValidFrom,
+                    CAST(c.valid_until AS datetime) AS ValidUntil,
+                    c.scope_count   AS ScopeCount,
+                    c.scope_total   AS ScopeTotal,
+                    c.kd_code       AS KingdeeCode,
+                    CAST(CASE WHEN c.payment_id IS NULL THEN 0 ELSE 1 END AS bit) AS Applied,
+                    CAST(CASE WHEN c.cancelled_at IS NULL THEN 0 ELSE 1 END AS bit) AS Cancelled
+                FROM request_quotation_coupons c
+                JOIN STRING_SPLIT({requestIds}, ',') sp ON sp.value = c.request_id
+                ORDER BY c.request_id, c.id")
+            .ToListAsync();
+
+        var direccionPorRequest = direcciones.ToDictionary(d => d.RequestId);
+        var pagosPorRequest = pagos.ToLookup(p => p.RequestId);
+        var cuponesPorRequest = cupones.ToLookup(c => c.RequestId);
+
+        foreach (var preOrden in preOrdenes)
+        {
+            if (direccionPorRequest.TryGetValue(preOrden.Id, out var d))
+            {
+                preOrden.ShippingAddress = new ShippingAddressResponse
+                {
+                    Recipient = d.Recipient,
+                    Phone = d.Phone,
+                    PostalCode = d.PostalCode,
+                    Street = d.Street,
+                    Neighborhood = d.Neighborhood,
+                    City = d.City,
+                    State = d.State,
+                    References = d.References,
+                    BusinessName = d.BusinessName,
+                    TaxId = d.TaxId
+                };
+            }
+
+            preOrden.Payments = pagosPorRequest[preOrden.Id]
+                .Select(p => new PreOrdenPagoResponse
+                {
+                    Method = p.Method,
+                    PaymentFormId = p.PaymentFormId,
+                    Amount = p.Amount,
+                    PaymentDate = p.PaymentDate
+                })
+                .ToList();
+
+            preOrden.Coupons = cuponesPorRequest[preOrden.Id]
+                .Select(c => new PreOrdenCuponResponse
+                {
+                    Code = c.Code,
+                    FaceValue = c.FaceValue,
+                    MinTotal = c.MinTotal,
+                    ValidFrom = c.ValidFrom,
+                    ValidUntil = c.ValidUntil,
+                    ScopeCount = c.ScopeCount,
+                    ScopeTotal = c.ScopeTotal,
+                    KingdeeCode = c.KingdeeCode,
+                    Applied = c.Applied,
+                    Cancelled = c.Cancelled
+                })
+                .ToList();
+        }
     }
 
     /// <summary>
@@ -419,6 +751,7 @@ public class PreOrdenRepository : IPreOrdenRepository
         public int Quantity { get; set; }
         public decimal UnitPrice { get; set; }
         public decimal Amount { get; set; }
+        public string? WarehouseCodes { get; set; }
     }
 
     private sealed class StockAlmacenRow
@@ -442,6 +775,62 @@ public class PreOrdenRepository : IPreOrdenRepository
         public bool IsApproved { get; set; }
         public decimal Total { get; set; }
         public DateTime CreatedAt { get; set; }
+        public string? BranchCode { get; set; }
+        public string? BranchName { get; set; }
+        public string? DeliveryMethod { get; set; }
+        public int? DeliveryServiceId { get; set; }
+        public string? DeliveryServiceName { get; set; }
+        public string? FleteraCode { get; set; }
+        public string? PaymentSchedule { get; set; }
+        public string? BranchNote { get; set; }
+        public string? OrderNo { get; set; }
+        public DateTime? OrderDate { get; set; }
+        public string? WarehouseGroup { get; set; }
+        public string? WarehouseCodes { get; set; }
+        public decimal? CouponDiscount { get; set; }
+        public string? PickupWarehouseCode { get; set; }
+        public string? PickupWarehouseName { get; set; }
+        public string? SellerCode { get; set; }
+        public string? SellerName { get; set; }
+    }
+
+    private sealed class DireccionRow
+    {
+        public int RequestId { get; set; }
+        public string Recipient { get; set; } = string.Empty;
+        public string? Phone { get; set; }
+        public string? PostalCode { get; set; }
+        public string? Street { get; set; }
+        public string? Neighborhood { get; set; }
+        public string? City { get; set; }
+        public string? State { get; set; }
+        public string? References { get; set; }
+        public string? BusinessName { get; set; }
+        public string? TaxId { get; set; }
+    }
+
+    private sealed class PagoRow
+    {
+        public int RequestId { get; set; }
+        public string Method { get; set; } = string.Empty;
+        public int PaymentFormId { get; set; }
+        public decimal Amount { get; set; }
+        public DateTime? PaymentDate { get; set; }
+    }
+
+    private sealed class CuponRow
+    {
+        public int RequestId { get; set; }
+        public string Code { get; set; } = string.Empty;
+        public decimal FaceValue { get; set; }
+        public decimal? MinTotal { get; set; }
+        public DateTime? ValidFrom { get; set; }
+        public DateTime? ValidUntil { get; set; }
+        public int? ScopeCount { get; set; }
+        public decimal? ScopeTotal { get; set; }
+        public string? KingdeeCode { get; set; }
+        public bool Applied { get; set; }
+        public bool Cancelled { get; set; }
     }
 
     private sealed class PreOrdenMetricasRow

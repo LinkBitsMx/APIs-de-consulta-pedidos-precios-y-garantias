@@ -20,6 +20,7 @@ public class PreOrdenesController : ControllerBase
     /// <summary>
     /// Crea una pre-orden (sin confirmar) enviada desde el sistema externo de clientes.
     /// Queda en estatus PENDIENTE para que el vendedor la tome y la convierta en cotización.
+    /// Opcionalmente trae sucursal, método de entrega, dirección, cupón, pagos y nota.
     /// </summary>
     [HttpPost]
     public async Task<IActionResult> Crear([FromBody] CrearPreOrdenRequest request)
@@ -35,13 +36,20 @@ public class PreOrdenesController : ControllerBase
         {
             return BadRequest(new { message = ex.Message });
         }
+        catch (PreOrdenValidationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
-    /// <summary>Lista las pre-órdenes, opcionalmente filtradas por estatus.</summary>
+    /// <summary>
+    /// Lista las pre-órdenes, opcionalmente filtradas por estatus y/o por el número de
+    /// pedido del sistema externo (orderNo), para que la tienda localice su pedido.
+    /// </summary>
     [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] string? status)
+    public async Task<IActionResult> GetAll([FromQuery] string? status, [FromQuery] string? orderNo)
     {
-        var query = new GetPreOrdenesQuery { Status = status };
+        var query = new GetPreOrdenesQuery { Status = status, OrderNo = orderNo };
         var result = await _mediator.Send(query);
 
         return Ok(result);
@@ -57,6 +65,19 @@ public class PreOrdenesController : ControllerBase
     public async Task<IActionResult> GetAllDetail([FromQuery] string? status)
     {
         var query = new GetPreOrdersDetailQuery { Status = status };
+        var result = await _mediator.Send(query);
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Opciones de envío para armar la pre-orden: paqueterías con cobertura en el C.P.
+    /// (incluida nuestra "Entrega a Domicilio") y fleteras, igual que en la cotización de ERP-MX.
+    /// </summary>
+    [HttpGet("opciones-entrega")]
+    public async Task<IActionResult> GetOpcionesEntrega([FromQuery] string? postalCode)
+    {
+        var query = new GetOpcionesEntregaQuery { PostalCode = postalCode };
         var result = await _mediator.Send(query);
 
         return Ok(result);
