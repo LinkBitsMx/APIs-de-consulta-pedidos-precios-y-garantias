@@ -135,8 +135,24 @@ public class OrderDetailData
     [JsonPropertyName("received_at")] public DateTime ReceivedAt { get; set; }
     [JsonPropertyName("cancelled_at")] public DateTime? CancelledAt { get; set; }
     [JsonPropertyName("cancel_reason")] public string? CancelReason { get; set; }
-    [JsonPropertyName("bamboo_orders")] public List<BambooOrderData> BambooOrders { get; set; } = [];
+    /// <summary>Who rejected it in Bamboo: <c>it_review</c> (regional IT) or <c>approval</c> (Defina).</summary>
+    [JsonPropertyName("rejected_step")] public string? RejectedStep { get; set; }
+    [JsonPropertyName("rejected_at")] public DateTime? RejectedAt { get; set; }
+    [JsonPropertyName("reject_reason")] public string? RejectReason { get; set; }
+    [JsonPropertyName("bamboo_orders")] public List<BambooOrderDetailData> BambooOrders { get; set; } = [];
     [JsonPropertyName("items")] public List<OrderLineData> Items { get; set; } = [];
+}
+
+/// <summary>A Bamboo request in the GET, with the supply order created when Defina approves.</summary>
+public class BambooOrderDetailData : BambooOrderData
+{
+    /// <summary>Folio of the CEDIS supply order (BH…); null while it does not exist or when nothing is supplied.</summary>
+    [JsonPropertyOrder(1)][JsonPropertyName("supply_order_no")] public string? SupplyOrderNo { get; set; }
+    /// <summary>
+    /// Progress with the same values as the callback: approved, picking, picked, shipped, received,
+    /// cancelled (the CEDIS had nothing to supply, or the supply order was cancelled). Null before approval.
+    /// </summary>
+    [JsonPropertyOrder(1)][JsonPropertyName("supply_status")] public string? SupplyStatus { get; set; }
 }
 
 public class OrderLineData
@@ -145,7 +161,11 @@ public class OrderLineData
     [JsonPropertyName("sku_id")] public string SkuId { get; set; } = string.Empty;
     [JsonPropertyName("source_warehouse_code")] public string SourceWarehouseCode { get; set; } = string.Empty;
     [JsonPropertyName("replenish_qty")] public int ReplenishQty { get; set; }
+    /// <summary>Quantity after the IT / Defina review (raised, lowered or 0); equals replenish_qty when nobody changed it.</summary>
+    [JsonPropertyName("reviewed_qty")] public int ReviewedQty { get; set; }
     [JsonPropertyName("bamboo_order_no")] public string? BambooOrderNo { get; set; }
+    /// <summary>Pieces the CEDIS supplies (capped to its net available, rounded down to carton_spec); null before approval.</summary>
+    [JsonPropertyName("approved_qty")] public int? ApprovedQty { get; set; }
 }
 
 // ── Repository models ──────────────────────────────────────────────────────────────
