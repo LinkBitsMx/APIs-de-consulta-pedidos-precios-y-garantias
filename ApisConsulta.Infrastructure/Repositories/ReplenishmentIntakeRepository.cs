@@ -128,12 +128,36 @@ public class ReplenishmentIntakeRepository : IReplenishmentIntakeRepository
 
             foreach (var item in group)
             {
+                // Reference data (V1.3): the limits are what the decimal columns hold. Decimals travel
+                // as invariant text and SQL converts them: EF sends a decimal parameter as decimal(18,2)
+                // and 0.000046 would arrive as 0.
+                var displayQty = ReferenceNumber.Int(item.DisplayQty);
+                var warehouseQty = ReferenceNumber.Int(item.WarehouseQty);
+                var transitQty = ReferenceNumber.Int(item.TransitQty);
+                var committedQty = ReferenceNumber.Int(item.CommittedQty);
+                var sales30d = ReferenceNumber.Int(item.Sales30d);
+                var monthlySales = ReferenceNumber.Text(ReferenceNumber.Dec(item.MonthlySales, 2, 999_999_999_999m));
+                var totalTurnover = ReferenceNumber.Text(ReferenceNumber.Dec(item.TotalTurnoverDays, 1, 99_999_999_999m));
+                var replenishedTurnover = ReferenceNumber.Text(ReferenceNumber.Dec(item.ReplenishedTurnoverDays, 1, 99_999_999_999m));
+                var unitVolume = ReferenceNumber.Text(ReferenceNumber.Dec(item.UnitVolumeM3, 6, 99_999_999m));
+                var cartonCount = ReferenceNumber.Text(ReferenceNumber.Dec(item.CartonCount, 2, 9_999_999_999m));
+                var lineVolume = ReferenceNumber.Text(ReferenceNumber.Dec(item.LineVolumeM3, 3, 99_999_999_999m));
+                var cedisAvailable = ReferenceNumber.Int(item.SourceWarehouseAvailableQty);
+
                 await _context.Database.ExecuteSqlInterpolatedAsync($@"
                     INSERT INTO replenishment_api_order_lines
                         (order_id, request_id, line_no, sku_id, sku_model, source_warehouse_code,
-                         source_warehouse_name, replenish_qty, carton_spec)
+                         source_warehouse_name, replenish_qty, carton_spec,
+                         display_qty, warehouse_qty, transit_qty, committed_qty, sales_30d, monthly_sales,
+                         total_turnover_days, replenished_turnover_days, unit_volume_m3, carton_count,
+                         line_volume_m3, source_warehouse_available_qty)
                     VALUES ({orderId}, {requestId}, {item.LineNo!.Value}, {item.SkuId!.Trim()}, {item.SkuModel},
-                            {group.Key}, {item.SourceWarehouseName}, {item.ReplenishQty!.Value}, {item.CartonSpec})");
+                            {group.Key}, {item.SourceWarehouseName}, {item.ReplenishQty!.Value}, {item.CartonSpec},
+                            {displayQty}, {warehouseQty}, {transitQty}, {committedQty}, {sales30d},
+                            CONVERT(decimal(14,2), {monthlySales}), CONVERT(decimal(12,1), {totalTurnover}),
+                            CONVERT(decimal(12,1), {replenishedTurnover}), CONVERT(decimal(14,6), {unitVolume}),
+                            CONVERT(decimal(12,2), {cartonCount}), CONVERT(decimal(14,3), {lineVolume}),
+                            {cedisAvailable})");
             }
 
             created.Add(new CreatedRequest { SourceWarehouseCode = group.Key, BambooOrderNo = bambooOrderNo, Lines = lines });

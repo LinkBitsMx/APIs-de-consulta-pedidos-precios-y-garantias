@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace ApisConsulta.Application.ReplenishmentIntake;
@@ -65,6 +67,68 @@ public class PushItem
     [JsonPropertyName("source_warehouse_code")] public string? SourceWarehouseCode { get; set; }
     [JsonPropertyName("replenish_qty")] public int? ReplenishQty { get; set; }
     [JsonPropertyName("carton_spec")] public int? CartonSpec { get; set; }
+
+    // V1.3: reference data of the store when the order was made. All optional: a value that is not a
+    // number or is out of range is stored empty and never rejects the order (see ReferenceNumber).
+    // WhenWritingNull keeps the content hash of an order without them exactly as in V1.2.
+    [JsonPropertyName("display_qty"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? DisplayQty { get; set; }
+    [JsonPropertyName("warehouse_qty"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? WarehouseQty { get; set; }
+    [JsonPropertyName("transit_qty"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? TransitQty { get; set; }
+    [JsonPropertyName("committed_qty"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? CommittedQty { get; set; }
+    [JsonPropertyName("sales_30d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? Sales30d { get; set; }
+    [JsonPropertyName("monthly_sales"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? MonthlySales { get; set; }
+    [JsonPropertyName("total_turnover_days"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? TotalTurnoverDays { get; set; }
+    [JsonPropertyName("replenished_turnover_days"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? ReplenishedTurnoverDays { get; set; }
+    [JsonPropertyName("unit_volume_m3"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? UnitVolumeM3 { get; set; }
+    [JsonPropertyName("carton_count"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? CartonCount { get; set; }
+    [JsonPropertyName("line_volume_m3"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? LineVolumeM3 { get; set; }
+    [JsonPropertyName("source_warehouse_available_qty"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? SourceWarehouseAvailableQty { get; set; }
+}
+
+/// <summary>
+/// Reads an optional reference number (V1.3) the way the columns of replenishment_api_order_lines
+/// hold it: rounded half away from zero (like SQL ROUND) and NULL when it is missing, is not a
+/// number or does not fit. Numbers may come as text or in exponent notation (4.6e-05).
+/// </summary>
+public static class ReferenceNumber
+{
+    public static int? Int(JsonElement? value)
+    {
+        var number = Read(value);
+        if (number is null) return null;
+        var rounded = Math.Round(number.Value, 0, MidpointRounding.AwayFromZero);
+        return Math.Abs(rounded) < int.MaxValue ? (int)rounded : null;
+    }
+
+    /// <param name="limit">Exclusive bound that still fits the decimal column.</param>
+    public static decimal? Dec(JsonElement? value, int scale, decimal limit)
+    {
+        var number = Read(value);
+        if (number is null) return null;
+        var rounded = Math.Round(number.Value, scale, MidpointRounding.AwayFromZero);
+        return Math.Abs(rounded) < limit ? rounded : null;
+    }
+
+    /// <summary>Invariant text of a decimal, for SQL to convert without losing places.</summary>
+    public static string? Text(decimal? value) => value?.ToString(CultureInfo.InvariantCulture);
+
+    private static decimal? Read(JsonElement? value)
+    {
+        if (value is not { } element) return null;
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Number:
+                if (element.TryGetDecimal(out var exact)) return exact;
+                if (element.TryGetDouble(out var approx) && double.IsFinite(approx) && Math.Abs(approx) < 1e28)
+                    return (decimal)approx;
+                return null;
+            case JsonValueKind.String:
+                return decimal.TryParse(element.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+                    ? parsed : null;
+            default:
+                return null;
+        }
+    }
 }
 
 public class CancelRequest
