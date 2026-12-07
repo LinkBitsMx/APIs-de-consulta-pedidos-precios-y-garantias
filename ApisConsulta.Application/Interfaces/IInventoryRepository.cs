@@ -12,6 +12,14 @@ public interface IInventoryRepository
     Task<List<ReservedInventoryRow>> GetReservedRowsAsync(string? skus, string? warehouseCodes);
 
     /// <summary>
+    /// Inventario comprometido por almacén + SKU con la regla del ERP (ClssNetInventory):
+    /// ventas en surtido/empaque y reabastecimientos que no han salido, más lo pendiente de
+    /// pedidos de la API. Sin <paramref name="warehouseCodes"/> = los CEDIS. Las listas vienen
+    /// como <c>,a,b,</c> o <c>null</c>.
+    /// </summary>
+    Task<List<CommittedInventoryRow>> GetCommittedRowsAsync(string? skus, string? warehouseCodes);
+
+    /// <summary>
     /// Existencia por producto en un almacén: un renglón por código de producto de la
     /// sucursal del almacén. <paramref name="categoryCodes"/> y <paramref name="skus"/>
     /// vienen como <c>,a,b,</c> o <c>null</c> (sin filtro).

@@ -19,6 +19,86 @@ public class InventoryRepository : IInventoryRepository
     private readonly ApplicationDbContext _context;
     public InventoryRepository(ApplicationDbContext context) => _context = context;
 
+    /// <summary>
+    /// Comprometido por almacén + SKU con la regla de ClssNetInventory del ERP (la que topa lo
+    /// que surte un CEDIS al aprobar un reabastecimiento; si cambia allá, cambiarla aquí):
+    /// ventas = startnet_sales_orders_cart con asignación de surtido que no está en 21, 22, 23
+    /// ni 33; reabastecimientos = replenishment_orders_detail del CEDIS con statusId 1, 2, 6, 8,
+    /// 10, 30 o 34. Aparte, lo de pedidos de la API que siguen en revisión (no se resta).
+    /// </summary>
+    public async Task<List<CommittedInventoryRow>> GetCommittedRowsAsync(string? skus, string? warehouseCodes)
+    {
+        return await _context.Database
+            .SqlQuery<CommittedInventoryRow>($@"
+                WITH wh AS (
+                    SELECT w.id, LTRIM(RTRIM(w.code)) COLLATE DATABASE_DEFAULT AS code, ISNULL(w.name, '') AS name
+                    FROM starnet_warehouses w
+                    WHERE w.code IS NOT NULL
+                      AND (({warehouseCodes} IS NULL AND (w.name LIKE '%CEDIS%' OR w.category = 'CEDIS'))
+                        OR {warehouseCodes} LIKE '%,' + LTRIM(RTRIM(w.code)) + ',%')
+                ),
+                sales AS (
+                    SELECT ssoc.almacen_id AS wid, LTRIM(RTRIM(ssoc.code)) COLLATE DATABASE_DEFAULT AS sku,
+                           SUM(ISNULL(ssoc.amount, 0)) AS qty
+                    FROM startnet_sales_orders_cart ssoc
+                    WHERE ssoc.almacen_id IN (SELECT id FROM wh)
+                      AND EXISTS (
+                          SELECT 1
+                          FROM startnet_sales_orders_picking_assignment a
+                          WHERE a.order_id = ssoc.order_id
+                            AND ISNULL(a.warehouseId, ssoc.almacen_id) = ssoc.almacen_id
+                            AND ISNULL(a.status_id, 0) NOT IN (21, 22, 23, 33))
+                    GROUP BY ssoc.almacen_id, LTRIM(RTRIM(ssoc.code))
+                ),
+                repl AS (
+                    SELECT ISNULL(rod.source_warehouse_id, ro.shipping_warehouse_id) AS wid,
+                           LTRIM(RTRIM(rod.product_code)) COLLATE DATABASE_DEFAULT AS sku,
+                           SUM(ISNULL(rod.order_quantity, 0)) AS qty
+                    FROM replenishment_orders_detail rod
+                    JOIN replenishment_orders ro ON ro.id = rod.order_id
+                    WHERE ro.statusId IN (1, 2, 6, 8, 10, 30, 34)
+                      AND ISNULL(rod.source_warehouse_id, ro.shipping_warehouse_id) IN (SELECT id FROM wh)
+                    GROUP BY ISNULL(rod.source_warehouse_id, ro.shipping_warehouse_id), LTRIM(RTRIM(rod.product_code))
+                ),
+                api AS (
+                    SELECT wh.id AS wid, LTRIM(RTRIM(l.sku_id)) COLLATE DATABASE_DEFAULT AS sku,
+                           SUM(ISNULL(l.reviewed_qty, l.replenish_qty)) AS qty
+                    FROM replenishment_api_order_lines l
+                    JOIN replenishment_api_orders o ON o.id = l.order_id
+                    JOIN wh ON wh.code = LTRIM(RTRIM(l.source_warehouse_code)) COLLATE DATABASE_DEFAULT
+                    WHERE o.status IN ('pending_it_review', 'pending_approval')
+                    GROUP BY wh.id, LTRIM(RTRIM(l.sku_id))
+                ),
+                keys AS (
+                    SELECT wid, sku FROM sales
+                    UNION SELECT wid, sku FROM repl
+                    UNION SELECT wid, sku FROM api
+                )
+                SELECT
+                    wh.code                                     AS WarehouseCode,
+                    wh.name                                     AS WarehouseName,
+                    k.sku                                       AS Sku,
+                    CAST(ROUND(ISNULL(st.qty, 0), 0) AS int)    AS ErpStock,
+                    CAST(ROUND(ISNULL(s.qty, 0), 0) AS int)     AS SalesQty,
+                    CAST(ROUND(ISNULL(r.qty, 0), 0) AS int)     AS ReplenishmentQty,
+                    CAST(ROUND(ISNULL(a.qty, 0), 0) AS int)     AS PendingApiQty
+                FROM keys k
+                JOIN wh ON wh.id = k.wid
+                LEFT JOIN sales s ON s.wid = k.wid AND s.sku = k.sku
+                LEFT JOIN repl r ON r.wid = k.wid AND r.sku = k.sku
+                LEFT JOIN api a ON a.wid = k.wid AND a.sku = k.sku
+                OUTER APPLY (
+                    SELECT SUM(ISNULL(si.actual_inventory_qty, 0)) AS qty
+                    FROM starnet_inventories si
+                    JOIN starnet_products spi ON spi.branch_id = si.branch_id AND spi.id = si.product_id
+                    WHERE si.warehouse_id = wh.id
+                      AND spi.code = k.sku
+                ) st
+                WHERE ({skus} IS NULL OR {skus} LIKE '%,' + k.sku + ',%')
+                  AND ISNULL(s.qty, 0) + ISNULL(r.qty, 0) + ISNULL(a.qty, 0) > 0")
+            .ToListAsync();
+    }
+
     public async Task<List<ReservedInventoryRow>> GetReservedRowsAsync(string? skus, string? warehouseCodes)
     {
         // Un renglón por SKU + almacén + pedido. La vista cruza cada renglón de la
