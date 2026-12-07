@@ -39,6 +39,35 @@ public class ReplenishmentRepository : IReplenishmentRepository
         var offset = (filter.Page - 1) * filter.PageSize;
         var pageSize = filter.PageSize;
 
+        // Solicitudes de los pedidos del sistema de reabastecimiento: primero sus ids (la liga
+        // por REAB y las hijas por root_bill_code); filtrarlas dentro de la consulta principal
+        // tardaba segundos.
+        string? linkedIds = null;
+        if (filter.ExternalOrderNo != null)
+        {
+            var externalOrderNos = filter.ExternalOrderNo;
+            var linked = await _context.Database
+                .SqlQuery<int>($@"
+                    WITH own AS (
+                        SELECT lo.id, lo.root_bill_code
+                        FROM replenishment_api_requests ar
+                        INNER JOIN replenishment_api_orders ao ON ao.id = ar.order_id
+                        INNER JOIN replenishment_orders lo ON lo.id = ar.replenishment_order_id
+                        WHERE ar.replenishment_order_id > 0
+                          AND CHARINDEX(',' + ao.order_no + ',', {externalOrderNos}) > 0
+                    )
+                    SELECT id AS [Value] FROM own
+                    UNION
+                    SELECT ro.id FROM replenishment_orders ro
+                    WHERE ro.root_bill_code IN (SELECT root_bill_code FROM own WHERE root_bill_code IS NOT NULL)")
+                .ToListAsync();
+
+            if (linked.Count == 0)
+                return new PagedReplenishmentsResponse { Page = filter.Page, PageSize = pageSize };
+
+            linkedIds = "," + string.Join(",", linked) + ",";
+        }
+
         var total = await _context.Database
             .SqlQuery<int>($@"
                 SELECT COUNT(1) AS [Value]
@@ -55,7 +84,8 @@ public class ReplenishmentRepository : IReplenishmentRepository
                        OR ro.root_bill_code LIKE '%' + {folio} + '%')
                   AND ({branchCode} IS NULL OR br.code = {branchCode})
                   AND ({warehouseCode} IS NULL OR LTRIM(RTRIM(w.code)) = {warehouseCode})
-                  AND ({sourceWarehouseCode} IS NULL OR LTRIM(RTRIM(sw.code)) = {sourceWarehouseCode})")
+                  AND ({sourceWarehouseCode} IS NULL OR LTRIM(RTRIM(sw.code)) = {sourceWarehouseCode})
+                  AND ({linkedIds} IS NULL OR CHARINDEX(',' + CAST(ro.id AS varchar(12)) + ',', {linkedIds}) > 0)")
             .FirstOrDefaultAsync();
 
         var response = new PagedReplenishmentsResponse
@@ -86,6 +116,7 @@ public class ReplenishmentRepository : IReplenishmentRepository
                   AND ({branchCode} IS NULL OR br.code = {branchCode})
                   AND ({warehouseCode} IS NULL OR LTRIM(RTRIM(w.code)) = {warehouseCode})
                   AND ({sourceWarehouseCode} IS NULL OR LTRIM(RTRIM(sw.code)) = {sourceWarehouseCode})
+                  AND ({linkedIds} IS NULL OR CHARINDEX(',' + CAST(ro.id AS varchar(12)) + ',', {linkedIds}) > 0)
                 ORDER BY ro.id DESC
                 OFFSET {offset} ROWS FETCH NEXT {pageSize} ROWS ONLY")
             .ToListAsync();
@@ -115,6 +146,16 @@ public class ReplenishmentRepository : IReplenishmentRepository
                 WHERE ro.bill_code = {folio}
                 ORDER BY ro.id DESC")
             .FirstOrDefaultAsync();
+
+        // Un folio REAB-… del sistema de reabastecimiento lleva a su solicitud de surtido, que
+        // existe solo después de que IT aprueba y si el CEDIS tuvo algo que surtir.
+        if (id == 0)
+            id = await _context.Database
+                .SqlQuery<int>($@"
+                    SELECT TOP 1 ar.replenishment_order_id AS [Value]
+                    FROM replenishment_api_requests ar
+                    WHERE ar.bamboo_order_no = {folio} AND ar.replenishment_order_id > 0")
+                .FirstOrDefaultAsync();
 
         if (id == 0)
             return null;
@@ -247,6 +288,8 @@ public class ReplenishmentRepository : IReplenishmentRepository
                     ro.bill_code                            AS Folio,
                     ro.root_bill_code                       AS RootFolio,
                     par.bill_code                           AS ParentFolio,
+                    api.order_no                            AS ExternalOrderNo,
+                    api.bamboo_order_no                     AS BambooOrderNo,
                     ro.createdAt                            AS CreatedAt,
                     ISNULL(ro.statusId, 0)                  AS StatusId,
                     ISNULL(s.name, '')                      AS StatusRaw,
@@ -278,6 +321,17 @@ public class ReplenishmentRepository : IReplenishmentRepository
                 LEFT JOIN catUsers u ON u.idUsuario = ro.userId
                 LEFT JOIN replenishment_orders par ON par.id = ro.parent_order_id
                 LEFT JOIN kingdee_store_deliveries ksd ON ksd.id = ro.storeDeliveryId
+                -- Pedido del sistema de reabastecimiento: la solicitud ligada a su REAB, o una
+                -- hija suya (comparten root_bill_code).
+                OUTER APPLY (
+                    SELECT TOP 1 ao.order_no, ar.bamboo_order_no
+                    FROM replenishment_api_requests ar
+                    INNER JOIN replenishment_api_orders ao ON ao.id = ar.order_id
+                    INNER JOIN replenishment_orders lo ON lo.id = ar.replenishment_order_id
+                    WHERE ar.replenishment_order_id > 0
+                      AND (lo.id = ro.id OR lo.bill_code = ro.root_bill_code)
+                    ORDER BY CASE WHEN lo.id = ro.id THEN 0 ELSE 1 END
+                ) api
                 OUTER APPLY (
                     SELECT COUNT(1) AS lines, SUM(ISNULL(d.order_quantity, 0)) AS qty
                     FROM replenishment_orders_detail d
@@ -305,6 +359,8 @@ public class ReplenishmentRepository : IReplenishmentRepository
         target.Folio = r.Folio;
         target.RootFolio = r.RootFolio;
         target.ParentFolio = r.ParentFolio;
+        target.ExternalOrderNo = r.ExternalOrderNo;
+        target.BambooOrderNo = r.BambooOrderNo;
         target.CreatedAt = r.CreatedAt;
         target.StatusId = r.StatusId;
         target.StatusRaw = r.StatusRaw;
@@ -354,6 +410,8 @@ public class ReplenishmentRepository : IReplenishmentRepository
         public string? Folio { get; set; }
         public string? RootFolio { get; set; }
         public string? ParentFolio { get; set; }
+        public string? ExternalOrderNo { get; set; }
+        public string? BambooOrderNo { get; set; }
         public DateTime? CreatedAt { get; set; }
         public int StatusId { get; set; }
         public string? StatusRaw { get; set; }

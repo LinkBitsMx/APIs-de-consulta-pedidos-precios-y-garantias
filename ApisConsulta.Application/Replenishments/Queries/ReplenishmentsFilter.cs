@@ -36,6 +36,14 @@ public class ReplenishmentsFilter
     /// <summary>Warehouse that ships the goods (<c>starnet_warehouses.code</c>), e.g. the CEDIS.</summary>
     public string? SourceWarehouseCode { get; set; }
 
+    /// <summary>
+    /// <c>order_no</c> of the replenishment-system orders, comma separated: only the requests
+    /// created from those orders.
+    /// </summary>
+    public string? ExternalOrderNo { get; set; }
+
+    public const int MaxExternalOrderNos = 200;
+
     public int Page { get; set; } = 1;
     public int PageSize { get; set; } = 50;
 
@@ -62,6 +70,7 @@ public class ReplenishmentsFilter
         BranchCode = Clean(BranchCode),
         WarehouseCode = Clean(WarehouseCode),
         SourceWarehouseCode = Clean(SourceWarehouseCode),
+        ExternalOrderNo = CleanList(ExternalOrderNo),
         Page = Page < 1 ? 1 : Page,
         PageSize = PageSize switch
         {
@@ -73,4 +82,16 @@ public class ReplenishmentsFilter
 
     private static string? Clean(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    /// <summary>The list trimmed, without duplicates, joined with commas around (<c>,a,b,</c>).</summary>
+    private static string? CleanList(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var values = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(MaxExternalOrderNos)
+            .ToList();
+        return values.Count == 0 ? null : "," + string.Join(",", values) + ",";
+    }
 }

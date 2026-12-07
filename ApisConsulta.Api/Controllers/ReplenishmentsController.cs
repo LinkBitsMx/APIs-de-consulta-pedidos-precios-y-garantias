@@ -42,11 +42,20 @@ public class ReplenishmentsController : ControllerBase
     /// <summary>
     /// Full detail of a replenishment request: header, quantities per product and every
     /// truck load (delivery) with what it carried and whether the store received it.
+    /// Accepts the request folio (<c>BH…</c>) or the <c>REAB-…</c> folio of a
+    /// replenishment-system order, which leads to the request created when IT approved it.
     /// </summary>
     [HttpGet("{folio}")]
     public async Task<IActionResult> GetReplenishmentByFolio(string folio)
     {
         var result = await _mediator.Send(new GetReplenishmentByFolioQuery { Folio = folio });
+
+        if (result == null && folio.Trim().StartsWith("REAB-", StringComparison.OrdinalIgnoreCase))
+            return NotFound(new
+            {
+                message = "This REAB folio has no replenishment request: it is created only when IT approves the order "
+                    + "and the CEDIS has stock to supply. See its status in GET /api/replenishment-orders/{order_no}."
+            });
 
         if (result == null)
             return NotFound();
