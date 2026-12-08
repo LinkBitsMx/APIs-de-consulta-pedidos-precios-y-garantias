@@ -38,9 +38,11 @@ public class InventoryRepository : IInventoryRepository
                         OR {warehouseCodes} LIKE '%,' + LTRIM(RTRIM(w.code)) + ',%')
                 ),
                 sales AS (
-                    SELECT ssoc.almacen_id AS wid, LTRIM(RTRIM(ssoc.code)) COLLATE DATABASE_DEFAULT AS sku,
+                    -- El SKU sale del producto (prod_id): startnet_sales_orders_cart.code siempre es 0.
+                    SELECT ssoc.almacen_id AS wid, LTRIM(RTRIM(sp.code)) COLLATE DATABASE_DEFAULT AS sku,
                            SUM(ISNULL(ssoc.amount, 0)) AS qty
                     FROM startnet_sales_orders_cart ssoc
+                    JOIN starnet_products sp ON sp.id = ssoc.prod_id
                     WHERE ssoc.almacen_id IN (SELECT id FROM wh)
                       AND EXISTS (
                           SELECT 1
@@ -48,7 +50,7 @@ public class InventoryRepository : IInventoryRepository
                           WHERE a.order_id = ssoc.order_id
                             AND ISNULL(a.warehouseId, ssoc.almacen_id) = ssoc.almacen_id
                             AND ISNULL(a.status_id, 0) NOT IN (21, 22, 23, 33))
-                    GROUP BY ssoc.almacen_id, LTRIM(RTRIM(ssoc.code))
+                    GROUP BY ssoc.almacen_id, LTRIM(RTRIM(sp.code))
                 ),
                 repl AS (
                     SELECT ISNULL(rod.source_warehouse_id, ro.shipping_warehouse_id) AS wid,
