@@ -33,6 +33,18 @@ public class InventoryController : ControllerBase
     }
 
     /// <summary>
+    /// Stock of the CEDIS already committed (sales being picked or packed and replenishments
+    /// that did not leave) per warehouse and SKU, without saying for whom. Same rule Bamboo
+    /// uses to cap what a CEDIS supplies. Filters: <c>skus</c> and <c>warehouseCodes</c>
+    /// (comma separated; without it, the CEDIS).
+    /// </summary>
+    [HttpGet("committed")]
+    public async Task<IActionResult> GetCommitted([FromQuery] CommittedInventoryFilter filter)
+    {
+        return Ok(await _mediator.Send(new GetCommittedInventoryQuery { Filter = filter }));
+    }
+
+    /// <summary>
     /// Stock of one warehouse per product (Flowmo's partial inventory). Required:
     /// <c>warehouseCode</c>. Optional: <c>categoryCodes</c> and <c>skus</c> (comma
     /// separated) and <c>onlyWithStock</c>. Compare a physical count against

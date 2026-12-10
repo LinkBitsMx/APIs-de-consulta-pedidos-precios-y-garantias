@@ -81,20 +81,77 @@ public class PreOrdenRepository : IPreOrdenRepository
             .ToListAsync();
     }
 
-    public async Task<IReadOnlyList<CedisOpcionResponse>> GetCedisAsync()
+    public async Task<IReadOnlyList<CedisOpcionResponse>> GetCedisAsync(int? departmentId)
     {
-        // Mismo catálogo que GET /api/compra-anticipada/cedis.
-        return await _context.Database
+        // Puntos de recolección = almacenes de surtido de la sucursal + todos los CEDIS
+        // habilitados (categoría CEDIS, is_locked = 1). Los CEDIS se suman aunque la sucursal
+        // no los tenga para surtir (80104 Ceylan, 80110 Molina): la tienda los usaba como
+        // punto de recolección y se pidió conservarlos.
+        var deSurtido = await GetAlmacenesDeSurtidoAsync(departmentId);
+
+        // En el ERP is_locked = 1 es almacén HABILITADO (Habilitar pone 1, Bloquear pone 0).
+        var cedis = await _context.Database
             .SqlQuery<CedisOpcionResponse>($@"
                 SELECT
-                    LTRIM(RTRIM(w.code))  AS Code,
+                    LTRIM(RTRIM(w.code))    AS Code,
                     ISNULL(MAX(w.name), '') AS Name
                 FROM starnet_warehouses w
                 WHERE w.category = 'CEDIS'
-                  -- En el ERP is_locked = 1 es almacén HABILITADO (Habilitar pone 1,
-                  -- Bloquear pone 0); con = 0 se ofrecían solo los deshabilitados.
                   AND w.is_locked = 1
+                GROUP BY LTRIM(RTRIM(w.code))")
+            .ToListAsync();
+
+        return deSurtido
+            .Concat(cedis.Where(c => !deSurtido.Any(s => string.Equals(s.Code, c.Code, StringComparison.OrdinalIgnoreCase))))
+            .OrderBy(c => c.Code, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Los mismos almacenes que la cotización de ERP-MX ofrece para surtir
+    /// (system/modal/quotation.php): ligados a la sucursal en relWarehouseWithDepartment,
+    /// activos, sin venta directa y con la venta habilitada. Ahí entra Peru (101301), que es
+    /// categoría Sucursales.
+    /// </summary>
+    private async Task<List<CedisOpcionResponse>> GetAlmacenesDeSurtidoAsync(int? departmentId)
+    {
+        if (departmentId.HasValue)
+        {
+            var id = departmentId.Value;
+            var deLaSucursal = await _context.Database
+                .SqlQuery<CedisOpcionResponse>($@"
+                    SELECT
+                        LTRIM(RTRIM(w.code))    AS Code,
+                        ISNULL(MAX(w.name), '') AS Name
+                    FROM relWarehouseWithDepartment rwd
+                    INNER JOIN starnet_warehouses w ON w.id = rwd.warehouseId
+                    WHERE rwd.departmentId = {id}
+                      AND rwd.is_active = 1
+                      AND rwd.is_direct_sale = 0
+                      AND ISNULL(w.sales_enabled, 0) = 1
+                    GROUP BY LTRIM(RTRIM(w.code))
+                    ORDER BY LTRIM(RTRIM(w.code))")
+                .ToListAsync();
+
+            // Una sucursal sin almacenes ligados (en producción, Sucursal Peru) usa los compartidos.
+            if (deLaSucursal.Count > 0)
+                return deLaSucursal;
+        }
+
+        // Sin sucursal: los almacenes compartidos (ligados a más de una sucursal). Así no
+        // salen las bodegas propias de una sola sucursal (Ramon Corona, Bruselas, ...).
+        return await _context.Database
+            .SqlQuery<CedisOpcionResponse>($@"
+                SELECT
+                    LTRIM(RTRIM(w.code))    AS Code,
+                    ISNULL(MAX(w.name), '') AS Name
+                FROM relWarehouseWithDepartment rwd
+                INNER JOIN starnet_warehouses w ON w.id = rwd.warehouseId
+                WHERE rwd.is_active = 1
+                  AND rwd.is_direct_sale = 0
+                  AND ISNULL(w.sales_enabled, 0) = 1
                 GROUP BY LTRIM(RTRIM(w.code))
+                HAVING COUNT(DISTINCT rwd.departmentId) > 1
                 ORDER BY LTRIM(RTRIM(w.code))")
             .ToListAsync();
     }
@@ -444,6 +501,179 @@ public class PreOrdenRepository : IPreOrdenRepository
         await CompletarDireccionYPagosAsync(resultado);
 
         return resultado;
+    }
+
+    // ---- GET /api/preorders/status ----
+    // La cotización de una pre-orden está en rel_preorder_quotation (una por ciudad); las
+    // primeras pre-órdenes solo la guardaron en request_quotation.quote_id, por eso cada
+    // consulta arma "links" con las dos fuentes.
+
+    public async Task<IReadOnlyList<int>> GetPreOrderIdsWithActivitySinceAsync(DateTime since)
+    {
+        return await _context.Database
+            .SqlQuery<int>($@"
+                WITH links AS (
+                    SELECT r.request_id, r.quote_id FROM rel_preorder_quotation r
+                    UNION ALL
+                    SELECT rq.id, rq.quote_id FROM request_quotation rq
+                    WHERE rq.quote_id IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM rel_preorder_quotation r WHERE r.request_id = rq.id)
+                )
+                SELECT l.request_id AS [Value]
+                FROM links l
+                JOIN quotation q ON q.id = l.quote_id
+                WHERE q.updated_at >= {since}
+                UNION
+                SELECT l.request_id
+                FROM links l
+                JOIN startnet_sales_orders_picking_assignment pa ON pa.order_id = l.quote_id
+                WHERE pa.created_asig >= {since} OR pa.process_asig_order >= {since} OR pa.end_asig_order >= {since}
+                   OR pa.created_val_asig >= {since} OR pa.end_val_order >= {since}
+                   OR pa.created_emp_asig >= {since} OR pa.process_emp_order >= {since}
+                   OR pa.end_emp_order >= {since} OR pa.end_val_emp_order >= {since}
+                UNION
+                SELECT l.request_id
+                FROM links l
+                JOIN (SELECT DISTINCT i.order_id
+                      FROM startnet_sales_order_incidence i
+                      WHERE i.created_at >= {since}) i ON i.order_id = l.quote_id
+                UNION
+                SELECT c.request_id
+                FROM request_quotation_cancellations c
+                WHERE c.cancelled_at >= {since}")
+            .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<PreOrderStatusHeaderRow>> GetPreOrderStatusHeadersAsync(
+        string? orderNos, string? folios, string? estatus, DateTime? since, string? activeIds,
+        DateTime? createdFrom, DateTime? createdTo, int offset, int pageSize)
+    {
+        return await _context.Database
+            .SqlQuery<PreOrderStatusHeaderRow>($@"
+                SELECT
+                    rq.id                  AS Id,
+                    rq.folio               AS Folio,
+                    rq.external_order_no   AS OrderNo,
+                    rq.external_order_date AS OrderDate,
+                    ISNULL(rq.customer_code, '') AS CustomerCode,
+                    rq.branch_code         AS BranchCode,
+                    rq.delivery_method     AS DeliveryMethod,
+                    ISNULL(rq.estatus, '') AS Status,
+                    rq.created_at          AS CreatedAt,
+                    rq.updated_at          AS UpdatedAt,
+                    c.cancelled_at         AS CancelledAt,
+                    c.reason               AS CancelReason,
+                    COUNT(*) OVER ()       AS TotalRecords
+                FROM request_quotation rq
+                OUTER APPLY (SELECT TOP 1 x.cancelled_at, x.reason
+                             FROM request_quotation_cancellations x
+                             WHERE x.request_id = rq.id
+                             ORDER BY x.cancelled_at DESC, x.id DESC) c
+                WHERE ({orderNos} IS NULL OR CHARINDEX(',' + LTRIM(RTRIM(rq.external_order_no)) + ',', {orderNos}) > 0)
+                  AND ({folios} IS NULL OR CHARINDEX(',' + LTRIM(RTRIM(rq.folio)) + ',', {folios}) > 0)
+                  AND ({estatus} IS NULL OR rq.estatus = {estatus})
+                  AND ({createdFrom} IS NULL OR rq.created_at >= {createdFrom})
+                  AND ({createdTo} IS NULL OR rq.created_at < {createdTo})
+                  AND ({since} IS NULL
+                       OR rq.created_at >= {since}
+                       OR rq.updated_at >= {since}
+                       OR CHARINDEX(',' + CAST(rq.id AS varchar(12)) + ',', ISNULL({activeIds}, '')) > 0)
+                ORDER BY rq.id DESC
+                OFFSET {offset} ROWS FETCH NEXT {pageSize} ROWS ONLY")
+            .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<PreOrderStatusWarehouseRow>> GetPreOrderStatusWarehousesAsync(string preOrderIds)
+    {
+        return await _context.Database
+            .SqlQuery<PreOrderStatusWarehouseRow>($@"
+                WITH links AS (
+                    SELECT r.request_id, r.quote_id, r.city FROM rel_preorder_quotation r
+                    UNION ALL
+                    SELECT rq.id, rq.quote_id, NULL FROM request_quotation rq
+                    WHERE rq.quote_id IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM rel_preorder_quotation r WHERE r.request_id = rq.id)
+                )
+                SELECT
+                    l.request_id           AS PreOrderId,
+                    q.id                   AS QuoteId,
+                    ISNULL(q.billCode, '') AS QuotationFolio,
+                    l.city                 AS City,
+                    q.status_id            AS QuoteStatusId,
+                    qs.name                AS QuoteStatusName,
+                    q.updated_at           AS QuoteUpdatedAt,
+                    pa.warehouseId         AS WarehouseId,
+                    LTRIM(RTRIM(w.code))   AS WarehouseCode,
+                    w.name                 AS WarehouseName,
+                    pa.status_id           AS StatusId,
+                    ps.name                AS StatusName,
+                    pa.created_asig        AS AssignedAt,
+                    pa.process_asig_order  AS PickingStartedAt,
+                    pa.end_asig_order      AS PickedAt,
+                    pa.end_val_order       AS SecurityCheckedAt,
+                    pa.process_emp_order   AS PackingStartedAt,
+                    pa.end_emp_order       AS PackedAt,
+                    pa.end_val_emp_order   AS PackingCheckedAt,
+                    pa.Boxes               AS Boxes
+                FROM links l
+                JOIN quotation q ON q.id = l.quote_id
+                LEFT JOIN startnet_sales_orders_status qs ON qs.id = q.status_id
+                LEFT JOIN startnet_sales_orders_picking_assignment pa ON pa.order_id = q.id
+                LEFT JOIN starnet_warehouses w ON w.id = pa.warehouseId
+                LEFT JOIN startnet_sales_orders_status ps ON ps.id = pa.status_id
+                WHERE CHARINDEX(',' + CAST(l.request_id AS varchar(12)) + ',', {preOrderIds}) > 0
+                ORDER BY l.request_id, q.id, w.code")
+            .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<PreOrderStatusItemRow>> GetPreOrderStatusItemsAsync(string preOrderIds)
+    {
+        // El carrito guarda code = 0: el SKU sale de starnet_products por prod_id. amount es lo
+        // que le toca surtir al almacén (lo surtido real queda en el traspaso).
+        return await _context.Database
+            .SqlQuery<PreOrderStatusItemRow>($@"
+                WITH links AS (
+                    SELECT r.request_id, r.quote_id FROM rel_preorder_quotation r
+                    UNION ALL
+                    SELECT rq.id, rq.quote_id FROM request_quotation rq
+                    WHERE rq.quote_id IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM rel_preorder_quotation r WHERE r.request_id = rq.id)
+                )
+                SELECT
+                    c.order_id                    AS QuoteId,
+                    ISNULL(c.almacen_id, 0)       AS WarehouseId,
+                    LTRIM(RTRIM(w.code))          AS WarehouseCode,
+                    w.name                        AS WarehouseName,
+                    ISNULL(LTRIM(RTRIM(sp.code)), '') AS Sku,
+                    SUM(ISNULL(c.amount, 0))      AS Quantity
+                FROM startnet_sales_orders_cart c
+                LEFT JOIN starnet_products sp ON sp.id = c.prod_id
+                LEFT JOIN starnet_warehouses w ON w.id = c.almacen_id
+                WHERE c.order_id IN (SELECT l.quote_id FROM links l
+                                     WHERE CHARINDEX(',' + CAST(l.request_id AS varchar(12)) + ',', {preOrderIds}) > 0)
+                GROUP BY c.order_id, c.almacen_id, w.code, w.name, sp.code
+                ORDER BY c.order_id, w.code, Sku")
+            .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<PreOrderStatusActivityRow>> GetPreOrderStatusActivityAsync(string preOrderIds)
+    {
+        // La bitácora no tiene índice por order_id: una sola lectura para toda la página.
+        return await _context.Database
+            .SqlQuery<PreOrderStatusActivityRow>($@"
+                WITH links AS (
+                    SELECT r.request_id, r.quote_id FROM rel_preorder_quotation r
+                    UNION ALL
+                    SELECT rq.id, rq.quote_id FROM request_quotation rq
+                    WHERE rq.quote_id IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM rel_preorder_quotation r WHERE r.request_id = rq.id)
+                )
+                SELECT i.order_id AS QuoteId, MAX(i.created_at) AS LastEventAt
+                FROM startnet_sales_order_incidence i
+                WHERE i.order_id IN (SELECT l.quote_id FROM links l
+                                     WHERE CHARINDEX(',' + CAST(l.request_id AS varchar(12)) + ',', {preOrderIds}) > 0)
+                GROUP BY i.order_id")
+            .ToListAsync();
     }
 
     /// <summary>

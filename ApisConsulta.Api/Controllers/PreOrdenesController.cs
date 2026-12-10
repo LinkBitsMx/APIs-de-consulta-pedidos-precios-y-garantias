@@ -71,16 +71,64 @@ public class PreOrdenesController : ControllerBase
     }
 
     /// <summary>
+    /// Where each pre-order is in Bamboo: its status, the quotations it became and, per
+    /// warehouse, the fulfillment stage (picking, security check, packing, label, collected...)
+    /// with its dates and SKUs. Paged, newest first. English-facing endpoint for the Online Store.
+    /// </summary>
+    [HttpGet("/api/preorders/status")]
+    public async Task<IActionResult> GetStatus(
+        [FromQuery] string? orderNo,
+        [FromQuery] string? folio,
+        [FromQuery] string? status,
+        [FromQuery] DateTime? updatedSince,
+        [FromQuery] DateTime? startDate,
+        [FromQuery] DateTime? endDate,
+        [FromQuery] int? page,
+        [FromQuery] int? pageSize)
+    {
+        var query = new GetPreOrderStatusQuery
+        {
+            Filter = new PreOrderStatusFilter
+            {
+                OrderNo = orderNo,
+                Folio = folio,
+                Status = status,
+                UpdatedSince = updatedSince,
+                StartDate = startDate,
+                EndDate = endDate,
+                Page = page,
+                PageSize = pageSize,
+            }
+        };
+
+        try
+        {
+            return Ok(await _mediator.Send(query));
+        }
+        catch (PreOrdenValidationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
     /// Opciones de envío para armar la pre-orden: paqueterías con cobertura en el C.P.
     /// (incluida nuestra "Entrega a Domicilio") y fleteras, igual que en la cotización de ERP-MX.
+    /// Con <c>branchCode</c>, <c>cedis[]</c> son los puntos de recolección de esa sucursal.
     /// </summary>
     [HttpGet("opciones-entrega")]
-    public async Task<IActionResult> GetOpcionesEntrega([FromQuery] string? postalCode)
+    public async Task<IActionResult> GetOpcionesEntrega([FromQuery] string? postalCode, [FromQuery] string? branchCode)
     {
-        var query = new GetOpcionesEntregaQuery { PostalCode = postalCode };
-        var result = await _mediator.Send(query);
+        var query = new GetOpcionesEntregaQuery { PostalCode = postalCode, BranchCode = branchCode };
 
-        return Ok(result);
+        try
+        {
+            return Ok(await _mediator.Send(query));
+        }
+        catch (PreOrdenValidationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     /// <summary>Devuelve métricas resumidas por pre-orden: cliente, lo solicitado y lo confirmado.</summary>

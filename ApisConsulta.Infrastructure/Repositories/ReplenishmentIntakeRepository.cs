@@ -8,8 +8,10 @@ namespace ApisConsulta.Infrastructure.Repositories;
 
 /// <summary>
 /// Orders received from the replenishment system (tables <c>replenishment_api_*</c>,
-/// script C:\sqlupdates\2026-12-02-recepcion-pedidos-reabastecimiento). This stage only
-/// stores them: it does not create <c>replenishment_orders</c> yet.
+/// script C:\sqlupdates\2026-12-02-recepcion-pedidos-reabastecimiento). The API only stores
+/// them; the ERP does the IT / Defina approval and creates the CEDIS supply order
+/// (<c>replenishment_api_requests.replenishment_order_id</c>, script
+/// C:\sqlupdates\2026-12-03-reabastecimiento-api-surtido). The GET reads both.
 /// </summary>
 public class ReplenishmentIntakeRepository : IReplenishmentIntakeRepository
 {
@@ -126,12 +128,36 @@ public class ReplenishmentIntakeRepository : IReplenishmentIntakeRepository
 
             foreach (var item in group)
             {
+                // Reference data (V1.3): the limits are what the decimal columns hold. Decimals travel
+                // as invariant text and SQL converts them: EF sends a decimal parameter as decimal(18,2)
+                // and 0.000046 would arrive as 0.
+                var displayQty = ReferenceNumber.Int(item.DisplayQty);
+                var warehouseQty = ReferenceNumber.Int(item.WarehouseQty);
+                var transitQty = ReferenceNumber.Int(item.TransitQty);
+                var committedQty = ReferenceNumber.Int(item.CommittedQty);
+                var sales30d = ReferenceNumber.Int(item.Sales30d);
+                var monthlySales = ReferenceNumber.Text(ReferenceNumber.Dec(item.MonthlySales, 2, 999_999_999_999m));
+                var totalTurnover = ReferenceNumber.Text(ReferenceNumber.Dec(item.TotalTurnoverDays, 1, 99_999_999_999m));
+                var replenishedTurnover = ReferenceNumber.Text(ReferenceNumber.Dec(item.ReplenishedTurnoverDays, 1, 99_999_999_999m));
+                var unitVolume = ReferenceNumber.Text(ReferenceNumber.Dec(item.UnitVolumeM3, 6, 99_999_999m));
+                var cartonCount = ReferenceNumber.Text(ReferenceNumber.Dec(item.CartonCount, 2, 9_999_999_999m));
+                var lineVolume = ReferenceNumber.Text(ReferenceNumber.Dec(item.LineVolumeM3, 3, 99_999_999_999m));
+                var cedisAvailable = ReferenceNumber.Int(item.SourceWarehouseAvailableQty);
+
                 await _context.Database.ExecuteSqlInterpolatedAsync($@"
                     INSERT INTO replenishment_api_order_lines
                         (order_id, request_id, line_no, sku_id, sku_model, source_warehouse_code,
-                         source_warehouse_name, replenish_qty, carton_spec)
+                         source_warehouse_name, replenish_qty, carton_spec,
+                         display_qty, warehouse_qty, transit_qty, committed_qty, sales_30d, monthly_sales,
+                         total_turnover_days, replenished_turnover_days, unit_volume_m3, carton_count,
+                         line_volume_m3, source_warehouse_available_qty)
                     VALUES ({orderId}, {requestId}, {item.LineNo!.Value}, {item.SkuId!.Trim()}, {item.SkuModel},
-                            {group.Key}, {item.SourceWarehouseName}, {item.ReplenishQty!.Value}, {item.CartonSpec})");
+                            {group.Key}, {item.SourceWarehouseName}, {item.ReplenishQty!.Value}, {item.CartonSpec},
+                            {displayQty}, {warehouseQty}, {transitQty}, {committedQty}, {sales30d},
+                            CONVERT(decimal(14,2), {monthlySales}), CONVERT(decimal(12,1), {totalTurnover}),
+                            CONVERT(decimal(12,1), {replenishedTurnover}), CONVERT(decimal(14,6), {unitVolume}),
+                            CONVERT(decimal(12,2), {cartonCount}), CONVERT(decimal(14,3), {lineVolume}),
+                            {cedisAvailable})");
             }
 
             created.Add(new CreatedRequest { SourceWarehouseCode = group.Key, BambooOrderNo = bambooOrderNo, Lines = lines });
@@ -188,19 +214,55 @@ public class ReplenishmentIntakeRepository : IReplenishmentIntakeRepository
         if (header == null)
             return null;
 
+        // The ERP writes the decision in replenishment_audit_log (step + comment in the JSON payload).
+        var rejection = (await _context.Database
+            .SqlQuery<RejectionRow>($@"
+                SELECT TOP 1 JSON_VALUE(payload, '$.step') AS Step, JSON_VALUE(payload, '$.comment') AS Reason,
+                       created_at AS RejectedAt
+                FROM replenishment_audit_log
+                WHERE entity_type = 'REPLENISHMENT_API_ORDER' AND entity_id = {header.Id}
+                  AND event_type = 'API_ORDER_REJECTED' AND ISJSON(payload) = 1
+                ORDER BY id DESC")
+            .ToListAsync())
+            .FirstOrDefault();
+
+        // replenishment_order_id: NULL = not created yet, -1 = being created, 0 = nothing to supply,
+        // > 0 = supply order (replenishment_orders). Statuses as in the callback (ReplenishmentApiCallbacks of the ERP).
         var requests = await _context.Database
             .SqlQuery<RequestRow>($@"
-                SELECT source_warehouse_code AS SourceWarehouseCode, ISNULL(bamboo_order_no, '') AS BambooOrderNo,
-                       status AS Status, lines AS Lines
-                FROM replenishment_api_requests
-                WHERE order_id = {header.Id}
-                ORDER BY id")
+                SELECT r.source_warehouse_code AS SourceWarehouseCode, ISNULL(r.bamboo_order_no, '') AS BambooOrderNo,
+                       r.status AS Status, r.lines AS Lines, ro.bill_code AS SupplyOrderNo,
+                       CASE
+                           WHEN r.status <> 'approved' THEN NULL
+                           WHEN r.replenishment_order_id = 0 THEN 'cancelled'
+                           WHEN ro.id IS NULL THEN 'approved'
+                           WHEN ro.statusId IN (30, 2) THEN 'picking'
+                           WHEN ro.statusId IN (6, 8, 10, 34) THEN 'picked'
+                           WHEN ro.statusId = 35 THEN 'shipped'
+                           WHEN ro.statusId = 36 THEN 'received'
+                           WHEN ro.statusId = 23 THEN 'cancelled'
+                           ELSE 'approved'
+                       END AS SupplyStatus
+                FROM replenishment_api_requests r
+                LEFT JOIN replenishment_orders ro ON ro.id = r.replenishment_order_id AND r.replenishment_order_id > 0
+                WHERE r.order_id = {header.Id}
+                ORDER BY r.id")
             .ToListAsync();
 
         var lines = await _context.Database
             .SqlQuery<LineRow>($@"
                 SELECT l.line_no AS [LineNo], l.sku_id AS SkuId, l.source_warehouse_code AS SourceWarehouseCode,
-                       l.replenish_qty AS ReplenishQty, r.bamboo_order_no AS BambooOrderNo
+                       l.replenish_qty AS ReplenishQty, ISNULL(l.reviewed_qty, l.replenish_qty) AS ReviewedQty,
+                       r.bamboo_order_no AS BambooOrderNo,
+                       CASE
+                           WHEN r.replenishment_order_id IS NULL OR r.replenishment_order_id < 0 THEN NULL
+                           WHEN r.replenishment_order_id = 0 THEN 0
+                           ELSE ISNULL((
+                               SELECT CAST(SUM(d.order_quantity) AS int)
+                               FROM replenishment_orders_detail d
+                               WHERE d.order_id = r.replenishment_order_id
+                                 AND LTRIM(RTRIM(d.product_code)) = LTRIM(RTRIM(l.sku_id))), 0)
+                       END AS ApprovedQty
                 FROM replenishment_api_order_lines l
                 LEFT JOIN replenishment_api_requests r ON r.id = l.request_id
                 WHERE l.order_id = {header.Id}
@@ -216,12 +278,17 @@ public class ReplenishmentIntakeRepository : IReplenishmentIntakeRepository
             ReceivedAt = header.ReceivedAt,
             CancelledAt = header.CancelledAt,
             CancelReason = header.CancelReason,
-            BambooOrders = requests.Select(r => new BambooOrderData
+            RejectedStep = rejection?.Step,
+            RejectedAt = rejection?.RejectedAt,
+            RejectReason = rejection?.Reason,
+            BambooOrders = requests.Select(r => new BambooOrderDetailData
             {
                 SourceWarehouseCode = r.SourceWarehouseCode,
                 BambooOrderNo = r.BambooOrderNo,
                 Status = r.Status,
-                Lines = r.Lines
+                Lines = r.Lines,
+                SupplyOrderNo = r.SupplyOrderNo,
+                SupplyStatus = r.SupplyStatus
             }).ToList(),
             Items = lines.Select(l => new OrderLineData
             {
@@ -229,7 +296,9 @@ public class ReplenishmentIntakeRepository : IReplenishmentIntakeRepository
                 SkuId = l.SkuId,
                 SourceWarehouseCode = l.SourceWarehouseCode,
                 ReplenishQty = l.ReplenishQty,
-                BambooOrderNo = l.BambooOrderNo
+                ReviewedQty = l.ReviewedQty,
+                BambooOrderNo = l.BambooOrderNo,
+                ApprovedQty = l.ApprovedQty
             }).ToList()
         };
     }
@@ -260,6 +329,8 @@ public class ReplenishmentIntakeRepository : IReplenishmentIntakeRepository
         public string BambooOrderNo { get; set; } = string.Empty;
         public string Status { get; set; } = string.Empty;
         public int Lines { get; set; }
+        public string? SupplyOrderNo { get; set; }
+        public string? SupplyStatus { get; set; }
     }
 
     private sealed class LineRow
@@ -268,6 +339,15 @@ public class ReplenishmentIntakeRepository : IReplenishmentIntakeRepository
         public string SkuId { get; set; } = string.Empty;
         public string SourceWarehouseCode { get; set; } = string.Empty;
         public int ReplenishQty { get; set; }
+        public int ReviewedQty { get; set; }
         public string? BambooOrderNo { get; set; }
+        public int? ApprovedQty { get; set; }
+    }
+
+    private sealed class RejectionRow
+    {
+        public string? Step { get; set; }
+        public string? Reason { get; set; }
+        public DateTime RejectedAt { get; set; }
     }
 }

@@ -8,6 +8,9 @@ public class OpcionesEntregaResponse
 {
     public string? PostalCode { get; set; }
 
+    /// <summary>Sucursal consultada; null si no se mandó <c>branchCode</c>.</summary>
+    public string? BranchCode { get; set; }
+
     /// <summary>
     /// Paqueterías activas con cobertura en <see cref="PostalCode"/>. Vacía si no se
     /// indicó código postal.
@@ -16,13 +19,17 @@ public class OpcionesEntregaResponse
 
     public List<FleteraOpcionResponse> Fleteras { get; set; } = [];
 
-    /// <summary>CEDIS donde el cliente puede recoger un pedido de sucursal (<c>pickupWarehouseCode</c>).</summary>
+    /// <summary>
+    /// Almacenes donde el cliente puede recoger un pedido de sucursal (<c>pickupWarehouseCode</c>):
+    /// los que la cotización ofrece para surtir a la sucursal. Sin <c>branchCode</c>, los
+    /// compartidos por varias sucursales.
+    /// </summary>
     public List<CedisOpcionResponse> Cedis { get; set; } = [];
 }
 
 public class CedisOpcionResponse
 {
-    /// <summary>Código del almacén CEDIS: el valor de <c>pickupWarehouseCode</c>.</summary>
+    /// <summary>Código del almacén: el valor de <c>pickupWarehouseCode</c>.</summary>
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
 }

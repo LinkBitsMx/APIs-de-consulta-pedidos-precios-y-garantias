@@ -27,6 +27,19 @@ public class ReplenishmentSummaryResponse
     /// <summary>Folio of the request this one was split from. Null for an original request.</summary>
     public string? ParentFolio { get; set; }
 
+    /// <summary>
+    /// <c>order_no</c> of the replenishment-system order (POST /api/replenishment-orders) this
+    /// request supplies. Null when the request was not created from that system.
+    /// </summary>
+    public string? ExternalOrderNo { get; set; }
+
+    /// <summary>
+    /// Bamboo order of that system's order for this CEDIS (<c>REAB-…</c>, the
+    /// <c>bamboo_orders[].bamboo_order_no</c> of POST /api/replenishment-orders). Null when the
+    /// request was not created from that system.
+    /// </summary>
+    public string? BambooOrderNo { get; set; }
+
     public DateTime? CreatedAt { get; set; }
 
     /// <summary>Status id in BambooERP (<c>startnet_sales_orders_status</c>).</summary>
