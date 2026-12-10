@@ -21,8 +21,11 @@ public interface IPreOrdenRepository
     /// <summary>Fleteras: mismo filtro que la lista de fleteras de la cotización en ERP-MX.</summary>
     Task<IReadOnlyList<FleteraOpcionResponse>> GetFleterasAsync();
 
-    /// <summary>CEDIS donde el cliente puede recoger (almacenes CEDIS no bloqueados).</summary>
-    Task<IReadOnlyList<CedisOpcionResponse>> GetCedisAsync();
+    /// <summary>
+    /// Puntos de recolección: los almacenes que la cotización de ERP-MX ofrece para surtir a
+    /// esa sucursal (<c>departments.id</c>). Sin sucursal, o si no tiene almacenes ligados, los compartidos por varias.
+    /// </summary>
+    Task<IReadOnlyList<CedisOpcionResponse>> GetCedisAsync(int? departmentId);
 
     /// <summary>Usuario activo con ese código de vendedor (catUsers.code_seller); null si no existe.</summary>
     Task<VendedorInfo?> GetVendedorAsync(string sellerCode);

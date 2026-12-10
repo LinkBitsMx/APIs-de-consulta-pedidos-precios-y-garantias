@@ -124,10 +124,11 @@ public class CrearPreOrdenCommandHandler : IRequestHandler<CrearPreOrdenCommand,
                 $"pickupWarehouseCode solo aplica cuando deliveryMethod es {PreOrdenCatalogos.Recoleccion}.");
 
         var codigo = datos.PickupWarehouseCode.Trim();
-        var cedis = await _repository.GetCedisAsync();
+        var cedis = await _repository.GetCedisAsync(resueltos.DepartmentId);
         var elegido = cedis.FirstOrDefault(c => string.Equals(c.Code, codigo, StringComparison.OrdinalIgnoreCase))
             ?? throw new PreOrdenValidationException(
-                $"pickupWarehouseCode '{codigo}' no es un CEDIS. Consulta GET /api/PreOrdenes/opciones-entrega.");
+                $"pickupWarehouseCode '{codigo}' no es un punto de recolección de la sucursal '{resueltos.BranchCode}'. " +
+                $"Consulta GET /api/PreOrdenes/opciones-entrega?branchCode={resueltos.BranchCode}.");
 
         resueltos.PickupWarehouseCode = elegido.Code;
     }

@@ -114,14 +114,21 @@ public class PreOrdenesController : ControllerBase
     /// <summary>
     /// Opciones de envío para armar la pre-orden: paqueterías con cobertura en el C.P.
     /// (incluida nuestra "Entrega a Domicilio") y fleteras, igual que en la cotización de ERP-MX.
+    /// Con <c>branchCode</c>, <c>cedis[]</c> son los puntos de recolección de esa sucursal.
     /// </summary>
     [HttpGet("opciones-entrega")]
-    public async Task<IActionResult> GetOpcionesEntrega([FromQuery] string? postalCode)
+    public async Task<IActionResult> GetOpcionesEntrega([FromQuery] string? postalCode, [FromQuery] string? branchCode)
     {
-        var query = new GetOpcionesEntregaQuery { PostalCode = postalCode };
-        var result = await _mediator.Send(query);
+        var query = new GetOpcionesEntregaQuery { PostalCode = postalCode, BranchCode = branchCode };
 
-        return Ok(result);
+        try
+        {
+            return Ok(await _mediator.Send(query));
+        }
+        catch (PreOrdenValidationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     /// <summary>Devuelve métricas resumidas por pre-orden: cliente, lo solicitado y lo confirmado.</summary>

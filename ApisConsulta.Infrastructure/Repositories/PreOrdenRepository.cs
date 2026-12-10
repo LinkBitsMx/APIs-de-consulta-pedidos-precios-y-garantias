@@ -81,20 +81,49 @@ public class PreOrdenRepository : IPreOrdenRepository
             .ToListAsync();
     }
 
-    public async Task<IReadOnlyList<CedisOpcionResponse>> GetCedisAsync()
+    public async Task<IReadOnlyList<CedisOpcionResponse>> GetCedisAsync(int? departmentId)
     {
-        // Mismo catálogo que GET /api/compra-anticipada/cedis.
+        // Los mismos almacenes que la cotización de ERP-MX ofrece para surtir
+        // (system/modal/quotation.php): ligados a la sucursal en relWarehouseWithDepartment,
+        // activos, sin venta directa y con la venta habilitada. No se usa la categoría
+        // CEDIS: Peru (101301) es categoría Sucursales y sí es punto de recolección.
+        if (departmentId.HasValue)
+        {
+            var id = departmentId.Value;
+            var deLaSucursal = await _context.Database
+                .SqlQuery<CedisOpcionResponse>($@"
+                    SELECT
+                        LTRIM(RTRIM(w.code))    AS Code,
+                        ISNULL(MAX(w.name), '') AS Name
+                    FROM relWarehouseWithDepartment rwd
+                    INNER JOIN starnet_warehouses w ON w.id = rwd.warehouseId
+                    WHERE rwd.departmentId = {id}
+                      AND rwd.is_active = 1
+                      AND rwd.is_direct_sale = 0
+                      AND ISNULL(w.sales_enabled, 0) = 1
+                    GROUP BY LTRIM(RTRIM(w.code))
+                    ORDER BY LTRIM(RTRIM(w.code))")
+                .ToListAsync();
+
+            // Una sucursal sin almacenes ligados (en producción, Sucursal Peru) usa los compartidos.
+            if (deLaSucursal.Count > 0)
+                return deLaSucursal;
+        }
+
+        // Sin sucursal: los almacenes compartidos (ligados a más de una sucursal). Así no
+        // salen las bodegas propias de una sola sucursal (Ramon Corona, Bruselas, ...).
         return await _context.Database
             .SqlQuery<CedisOpcionResponse>($@"
                 SELECT
-                    LTRIM(RTRIM(w.code))  AS Code,
+                    LTRIM(RTRIM(w.code))    AS Code,
                     ISNULL(MAX(w.name), '') AS Name
-                FROM starnet_warehouses w
-                WHERE w.category = 'CEDIS'
-                  -- En el ERP is_locked = 1 es almacén HABILITADO (Habilitar pone 1,
-                  -- Bloquear pone 0); con = 0 se ofrecían solo los deshabilitados.
-                  AND w.is_locked = 1
+                FROM relWarehouseWithDepartment rwd
+                INNER JOIN starnet_warehouses w ON w.id = rwd.warehouseId
+                WHERE rwd.is_active = 1
+                  AND rwd.is_direct_sale = 0
+                  AND ISNULL(w.sales_enabled, 0) = 1
                 GROUP BY LTRIM(RTRIM(w.code))
+                HAVING COUNT(DISTINCT rwd.departmentId) > 1
                 ORDER BY LTRIM(RTRIM(w.code))")
             .ToListAsync();
     }
