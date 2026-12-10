@@ -83,10 +83,38 @@ public class PreOrdenRepository : IPreOrdenRepository
 
     public async Task<IReadOnlyList<CedisOpcionResponse>> GetCedisAsync(int? departmentId)
     {
-        // Los mismos almacenes que la cotización de ERP-MX ofrece para surtir
-        // (system/modal/quotation.php): ligados a la sucursal en relWarehouseWithDepartment,
-        // activos, sin venta directa y con la venta habilitada. No se usa la categoría
-        // CEDIS: Peru (101301) es categoría Sucursales y sí es punto de recolección.
+        // Puntos de recolección = almacenes de surtido de la sucursal + todos los CEDIS
+        // habilitados (categoría CEDIS, is_locked = 1). Los CEDIS se suman aunque la sucursal
+        // no los tenga para surtir (80104 Ceylan, 80110 Molina): la tienda los usaba como
+        // punto de recolección y se pidió conservarlos.
+        var deSurtido = await GetAlmacenesDeSurtidoAsync(departmentId);
+
+        // En el ERP is_locked = 1 es almacén HABILITADO (Habilitar pone 1, Bloquear pone 0).
+        var cedis = await _context.Database
+            .SqlQuery<CedisOpcionResponse>($@"
+                SELECT
+                    LTRIM(RTRIM(w.code))    AS Code,
+                    ISNULL(MAX(w.name), '') AS Name
+                FROM starnet_warehouses w
+                WHERE w.category = 'CEDIS'
+                  AND w.is_locked = 1
+                GROUP BY LTRIM(RTRIM(w.code))")
+            .ToListAsync();
+
+        return deSurtido
+            .Concat(cedis.Where(c => !deSurtido.Any(s => string.Equals(s.Code, c.Code, StringComparison.OrdinalIgnoreCase))))
+            .OrderBy(c => c.Code, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Los mismos almacenes que la cotización de ERP-MX ofrece para surtir
+    /// (system/modal/quotation.php): ligados a la sucursal en relWarehouseWithDepartment,
+    /// activos, sin venta directa y con la venta habilitada. Ahí entra Peru (101301), que es
+    /// categoría Sucursales.
+    /// </summary>
+    private async Task<List<CedisOpcionResponse>> GetAlmacenesDeSurtidoAsync(int? departmentId)
+    {
         if (departmentId.HasValue)
         {
             var id = departmentId.Value;

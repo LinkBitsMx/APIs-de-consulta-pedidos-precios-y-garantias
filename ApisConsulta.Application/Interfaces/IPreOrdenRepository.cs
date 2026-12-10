@@ -23,7 +23,8 @@ public interface IPreOrdenRepository
 
     /// <summary>
     /// Puntos de recolección: los almacenes que la cotización de ERP-MX ofrece para surtir a
-    /// esa sucursal (<c>departments.id</c>). Sin sucursal, o si no tiene almacenes ligados, los compartidos por varias.
+    /// esa sucursal (<c>departments.id</c>; sin sucursal, o si no tiene almacenes ligados, los compartidos
+    /// por varias), más todos los CEDIS habilitados.
     /// </summary>
     Task<IReadOnlyList<CedisOpcionResponse>> GetCedisAsync(int? departmentId);
 
